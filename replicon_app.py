@@ -74,6 +74,9 @@ def apply_site(reload=False):
         replicon_site.reload()
     SITE, SITE_PATH, SITE_ERROR = replicon_site.SETTINGS, replicon_site.PATH, replicon_site.ERROR
     SSO_URL, HOME_PATTERN = SITE["sso_url"], SITE["home_url_pattern"]
+    if SITE.get("home_derived") and SITE["company"]:
+        # Derived from the company name: match it whatever Replicon's capitals
+        HOME_PATTERN = re.compile(rf"/{re.escape(SITE['company'])}/home(/|$|\?)", re.I)
     REPORT_URL, DEFAULT_USER = SITE["report_url"], SITE["default_user"]
     CERT_AUTO_HOSTS = {h.lower() for h in SITE["certificate_hosts"]}
     CERT_ISSUER_HINT = SITE["certificate_issuer_hint"]
@@ -860,7 +863,13 @@ class NativeUi:
         add(setup_hint, top=2)
         add(self.code_box, top=4)
         add(setup_row, top=4)
-        self.setup_controls = [setup_title, setup_hint, self.code_box, setup_row]
+        manual_btn = WF.Button()
+        manual_btn.Text = "Saisir les valeurs…"
+        manual_btn.Font = ui_font
+        manual_btn.Height = px(28)
+        self._on(manual_btn, "Click", lambda s, e: self._edit_configuration())
+        add(manual_btn, top=2)
+        self.setup_controls = [setup_title, setup_hint, self.code_box, setup_row, manual_btn]
 
         first, last = current_month_bounds()
 
@@ -993,24 +1002,29 @@ class NativeUi:
         add(open_row, top=4)
 
         tools_row = WF.TableLayoutPanel()
-        tools_row.ColumnCount = 2
+        tools_row.ColumnCount = 3
         tools_row.RowCount = 1
         tools_row.AutoSize = True
-        tools_row.ColumnStyles.Add(WF.ColumnStyle(WF.SizeType.Percent, 50.0))
-        tools_row.ColumnStyles.Add(WF.ColumnStyle(WF.SizeType.Percent, 50.0))
+        for _ in range(3):
+            tools_row.ColumnStyles.Add(WF.ColumnStyle(WF.SizeType.Percent, 33.3))
+        self.config_btn = WF.Button()
+        self.config_btn.Text = "Configurer…"
+        self._tooltip.SetToolTip(self.config_btn, "Voir ou modifier les adresses Replicon")
         self.update_btn = WF.Button()
-        self.update_btn.Text = f"Mises à jour ({__version__})"
-        self._tooltip.SetToolTip(self.update_btn, "Vérifier s'il existe une nouvelle version")
+        self.update_btn.Text = "Mises à jour"
+        self._tooltip.SetToolTip(self.update_btn,
+                                 f"Version {__version__} : vérifier s'il en existe une nouvelle")
         self.share_btn = WF.Button()
-        self.share_btn.Text = "Partager la config"
+        self.share_btn.Text = "Partager"
         self._tooltip.SetToolTip(self.share_btn,
                                  "Copier le code de configuration, à envoyer à vos collègues")
-        for column, button in enumerate((self.update_btn, self.share_btn)):
+        for column, button in enumerate((self.config_btn, self.share_btn, self.update_btn)):
             button.Font = ui_font
             button.Height = px(28)
             button.Dock = WF.DockStyle.Fill
-            button.Margin = WF.Padding(0, 0, px(2) if column == 0 else 0, 0)
+            button.Margin = WF.Padding(0, 0, px(2) if column < 2 else 0, 0)
             tools_row.Controls.Add(button, column, 0)
+        self._on(self.config_btn, "Click", lambda s, e: self._edit_configuration())
         self._on(self.update_btn, "Click", lambda s, e: self.updater.check_in_background(manual=True))
         self._on(self.share_btn, "Click", lambda s, e: self._share_config())
         add(tools_row, top=4)
@@ -1030,7 +1044,7 @@ class NativeUi:
 
         self.inputs = [self.start_picker, self.end_picker, month_btn, self.user_list, self.team_btn,
                        self.all_team, self.output_box, browse, self.xlsx_box, browse_xlsx,
-                       self.run_btn, self.update_btn] + open_buttons
+                       self.run_btn, self.update_btn, self.config_btn] + open_buttons
         self.panel = panel
         self.scale = scale
 
@@ -1420,6 +1434,136 @@ class NativeUi:
             self._core().Navigate(SSO_URL)     # open Replicon right away
         if not self.team:
             self._refresh_team()
+
+    def _edit_configuration(self):
+        """Dialog to type the values one by one (pre-filled; the company name
+        is guessed from the PC when there is none yet)."""
+        WF = self.WF
+        from System.Drawing import Color, Size
+
+        current = {}
+        if SITE_PATH:
+            try:
+                current = replicon_site.read_file(SITE_PATH)
+            except (OSError, ValueError):
+                current = {}
+        values, _ = replicon_site.complete(current)
+        guess, source = ("", "")
+        if not values["company"]:
+            guess, source = replicon_site.guess_company()
+        detected_tenant = replicon_site.entra_tenant_id()
+        width = int(380 * self.scale)
+
+        dialog = WF.Form()
+        dialog.Text = "Configuration Replicon"
+        dialog.FormBorderStyle = WF.FormBorderStyle.FixedDialog
+        dialog.MaximizeBox = dialog.MinimizeBox = False
+        dialog.ShowInTaskbar = False
+        dialog.StartPosition = WF.FormStartPosition.CenterParent
+        dialog.AutoSize = True
+        dialog.AutoSizeMode = WF.AutoSizeMode.GrowAndShrink
+        dialog.Padding = WF.Padding(int(12 * self.scale))
+        dialog.Font = self.result_label.Font
+
+        layout = WF.TableLayoutPanel()
+        layout.AutoSize = True
+        layout.ColumnCount = 1
+        dialog.Controls.Add(layout)
+
+        def add(control, top=0):
+            control.Margin = WF.Padding(0, int(top * self.scale), 0, int(2 * self.scale))
+            layout.RowCount += 1
+            layout.Controls.Add(control, 0, layout.RowCount - 1)
+            return control
+
+        def text(value, bold=False, gray=False):
+            label = WF.Label()
+            label.Text = value
+            label.AutoSize = True
+            label.MaximumSize = Size(width, 0)
+            if bold:
+                label.Font = self.run_btn.Font
+            if gray:
+                label.ForeColor = Color.Gray
+            return label
+
+        def box(value, lines=1):
+            field = WF.TextBox()
+            field.Text = value or ""
+            field.Width = width
+            if lines > 1:
+                field.Multiline = True
+                field.WordWrap = True
+                field.Height = field.Height * lines
+            return field
+
+        add(text("Entreprise", bold=True))
+        company = add(box(values["company"] or guess))
+        add(text(f"Déduite de ce PC ({source}) : à vérifier." if guess else
+                 "Telle qu'elle apparaît dans les adresses Replicon : "
+                 "https://eu3.replicon.com/<entreprise>/…", gray=True))
+        add(text("Adresse du rapport", bold=True), top=8)
+        report = add(box(values["report_url"], lines=3))
+        add(text("Copiée depuis la page du rapport : "
+                 "https://<région>-reports.replicon.com/r/reports/RunReport.aspx?ReportUri=…",
+                 gray=True))
+        add(text("Étiquette de confidentialité (facultatif)", bold=True), top=8)
+        label_id = add(box(current.get("sensitivity_label_id", "")))
+        add(text("Identifiant de l'étiquette à poser sur le fichier Excel ; vide : aucune.",
+                 gray=True))
+        add(text("Tenant de l'étiquette (facultatif)", bold=True), top=8)
+        tenant = add(box(current.get("sensitivity_tenant_id", "")))
+        add(text(f"Vide : détecté sur ce PC ({detected_tenant or 'non trouvé'}).", gray=True))
+        preview = add(text("", gray=False), top=10)
+        error = add(text(""))
+        error.ForeColor = Color.FromArgb(192, 57, 43)
+
+        def collect():
+            data = {key: current[key] for key in ("sso_url", "home_url_pattern") if current.get(key)}
+            data.update({
+                "company": company.Text.strip(),
+                "report_url": re.sub(r"\s+", "", report.Text),
+                "sensitivity_label_id": label_id.Text.strip(),
+                "sensitivity_tenant_id": tenant.Text.strip(),
+            })
+            return data
+
+        def refresh(*_):
+            settings, problem = replicon_site.complete(collect())
+            preview.Text = (f"Connexion : {settings['sso_url']}" if settings["sso_url"]
+                            else "Connexion : (entreprise et adresse du rapport nécessaires)")
+            return problem
+
+        buttons = WF.FlowLayoutPanel()
+        buttons.AutoSize = True
+        buttons.FlowDirection = WF.FlowDirection.RightToLeft
+        buttons.Anchor = WF.AnchorStyles.Right
+        cancel = WF.Button()
+        cancel.Text = "Annuler"
+        cancel.DialogResult = WF.DialogResult.Cancel
+        save = WF.Button()
+        save.Text = "Enregistrer"
+        for button in (cancel, save):
+            button.AutoSize = True
+            buttons.Controls.Add(button)
+        add(buttons, top=6)
+        dialog.AcceptButton, dialog.CancelButton = save, cancel
+
+        def on_save(_sender, _args):
+            problem = refresh()
+            if problem:
+                error.Text = f"Configuration incomplète : {problem}"
+                return
+            dialog.DialogResult = WF.DialogResult.OK
+
+        self._on(save, "Click", on_save)
+        for field in (company, report):
+            self._on(field, "TextChanged", refresh)
+        refresh()
+
+        if dialog.ShowDialog(self.form) == WF.DialogResult.OK:
+            self._apply_configuration(collect(), "saisie")
+        dialog.Dispose()
 
     def _import_code(self):
         try:
@@ -1846,9 +1990,10 @@ code{background:#8882;padding:1px 4px;border-radius:3px}</style></head><body>
 <h2>Configuration requise</h2>
 <p>Replicon Export a besoin des adresses Replicon de votre entreprise.</p>
 <ol><li>Demandez le <b>code de configuration</b> (il commence par <code>RX1-</code>) à un
-collègue qui utilise déjà l'application : bouton <b>Partager la config</b>.</li>
+collègue qui utilise déjà l'application : bouton <b>Partager</b>.</li>
 <li>Collez-le dans la zone <b>Configuration requise</b>, en haut à gauche, puis cliquez sur
-<b>Importer le code</b>. Ou importez un fichier <code>site.json</code>.</li></ol>
+<b>Importer le code</b>. Ou importez un fichier <code>site.json</code>, ou saisissez les
+valeurs une à une (<b>Saisir les valeurs…</b>).</li></ol>
 <p>Replicon s'ouvre ensuite ici.</p></body></html>"""
 
 

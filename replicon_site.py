@@ -117,6 +117,66 @@ def entra_tenant_id():
     return ""
 
 
+def _windows_upn():
+    """Sign-in name of the Windows user, e.g. 'jane.doe@example.com', or ''."""
+    try:
+        import ctypes
+        size = ctypes.c_ulong(512)
+        buffer = ctypes.create_unicode_buffer(size.value)
+        # 8 = NameUserPrincipal
+        if ctypes.windll.secur32.GetUserNameExW(8, buffer, ctypes.byref(size)):
+            return buffer.value
+    except (AttributeError, OSError):
+        pass
+    return ""
+
+
+def _entra_tenant_name():
+    """Display name of the PC's Microsoft Entra tenant (joined PCs), or ''."""
+    try:
+        import winreg
+        path = r"SYSTEM\CurrentControlSet\Control\CloudDomainJoin\TenantInfo"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path) as key:
+            for i in range(winreg.QueryInfoKey(key)[0]):
+                with winreg.OpenKey(key, winreg.EnumKey(key, i)) as entry:
+                    name = str(winreg.QueryValueEx(entry, "DisplayName")[0]).strip()
+                    if name:
+                        return name
+    except (ImportError, OSError):
+        pass
+    return ""
+
+
+def _domain_label(domain):
+    """'corp.example.com' -> 'Example' (the part before the top-level domain)."""
+    labels = [part for part in (domain or "").lower().split(".") if part]
+    if len(labels) < 2:
+        return ""
+    label = labels[-2]
+    return label[:1].upper() + label[1:]
+
+
+def guess_company():
+    """Best guess of the company name from this PC: (name, source) or ('', '').
+
+    Replicon's company name is usually the company's short name, which the
+    PC knows from its Microsoft Entra tenant, the user's sign-in address or
+    the Windows domain. It is only a guess: Replicon may spell it otherwise,
+    so the user confirms it in the configuration dialog."""
+    tenant = _entra_tenant_name()
+    if tenant:
+        return re.sub(r"[^A-Za-z0-9-]", "", tenant.split()[0]), "tenant Microsoft Entra"
+    upn = _windows_upn()
+    if "@" in upn:
+        name = _domain_label(upn.split("@", 1)[1])
+        if name:
+            return name, "adresse de connexion Windows"
+    name = _domain_label(os.environ.get("USERDNSDOMAIN", ""))
+    if name:
+        return name, "domaine Windows"
+    return "", ""
+
+
 def complete(data):
     """All settings, derived values filled in. Returns (settings, error or None)."""
     settings = dict(DEFAULTS)
@@ -135,6 +195,7 @@ def complete(data):
     if not settings["sso_url"] and settings["company"] and region:
         settings["sso_url"] = (f"https://{region}.replicon.com/{settings['company']}"
                                f"/saml2/sp-sso/post?global=1")
+    settings["home_derived"] = not settings["home_url_pattern"]
     if not settings["home_url_pattern"] and settings["company"]:
         settings["home_url_pattern"] = f"**/{settings['company']}/home/**"
     if settings["sensitivity_label_id"] and not settings["sensitivity_tenant_id"]:

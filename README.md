@@ -33,6 +33,7 @@ first install (*More info* > *Run anyway*).
 The installed version checks for a new release once a day, and **Mises à
 jour** checks at once (it shows the running version). When a new version
 is out, the app offers to install it, to show what's new, or to wait.
+The button's tooltip shows the running version (also in the window title).
 Installing downloads the installer, checks it against the `SHA256SUMS.txt`
 file published with the release, installs it with your previous choices and
 restarts the app. The portable version opens the release page instead.
@@ -43,17 +44,21 @@ The app needs your company's Replicon addresses. They are the same for
 everyone in the company, so one person sets them up and shares them.
 
 **Joining colleagues** (the usual case): ask a colleague who already uses
-the app for the **configuration code**. They click **Partager la config**,
+the app for the **configuration code**. They click **Partager**,
 which copies a single line starting with `RX1-`, and post it in an internal
 channel (Teams, not anywhere public). On first launch, paste it in the
 **Configuration requise** box at the top of the left panel and click
 **Importer le code**; Replicon opens. **Importer un fichier…** does the same
 with a `site.json` file.
 
-**First person in a company**: create `site.json` from
-[`site.example.json`](site.example.json), either next to
-`RepliconExport.exe` (or `replicon_app.py`) or in
-`%LOCALAPPDATA%\RepliconExport\`:
+**First person in a company**: click **Saisir les valeurs…** (or
+**Configurer…** later) and fill in the dialog. The company name is guessed
+from the PC (its Microsoft Entra tenant, the Windows sign-in address or the
+Windows domain) and the dialog shows the sign-in address it gives, to check
+before saving; Replicon may spell the company otherwise, so the guess is
+never used without that check. You can also write `site.json` by hand from
+[`site.example.json`](site.example.json), next to `RepliconExport.exe` (or
+`replicon_app.py`) or in `%LOCALAPPDATA%\RepliconExport\`:
 
 | Key | Required | What |
 |---|---|---|
@@ -102,8 +107,9 @@ contain these columns: `Nom d'utilisateur`, `Date d'entrée`,
   to Replicon. **↻** refreshes the list; it needs the company network or VPN.
 - **Ouvrir le CSV / Ouvrir l'Excel**: open the exported files in their
   default program.
-- **Mises à jour**: checks for a new version (see [Updates](#updates)).
-  **Partager la config**: copies the configuration code for colleagues.
+- **Configurer…**: view or change the Replicon settings. **Partager**:
+  copies the configuration code for colleagues. **Mises à jour**: checks for
+  a new version (see [Updates](#updates)).
 - **Right**: Replicon itself, with back, forward, reload or stop (✕ while a
   page loads) and an address bar. Log in there once; the session is kept.
 - **Bottom**: the current step and how long it has been running. Replicon
