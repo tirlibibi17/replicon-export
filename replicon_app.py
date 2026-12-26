@@ -444,7 +444,7 @@ def find_replicon_page(browser):
 
 
 def signed_in_user(page):
-    """Name in Replicon's footer: "Session ouverte en tant que : HUBERT, Nicolas"."""
+    """Name in Replicon's footer: "Session ouverte en tant que : LASTNAME, Firstname"."""
     text = page.evaluate("() => document.body ? document.body.innerText : ''")
     match = re.search(r"Session ouverte en tant que\s*:\s*([^\n]+)", text or "")
     return match.group(1).strip() if match else ""
