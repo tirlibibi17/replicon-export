@@ -25,28 +25,59 @@ Builds are on the [Releases](../../releases) page (no Python needed):
   and run `RepliconExport.exe`.
 
 The Microsoft Edge WebView2 runtime is required. It comes with Windows 10
-and 11.
+and 11. The installer is not code-signed: Windows SmartScreen may warn on
+first install (*More info* > *Run anyway*).
+
+### Updates
+
+The installed version checks for a new release once a day, and **Mises à
+jour** checks at once (it shows the running version). When a new version
+is out, the app offers to install it, to show what's new, or to wait.
+Installing downloads the installer, checks it against the `SHA256SUMS.txt`
+file published with the release, installs it with your previous choices and
+restarts the app. The portable version opens the release page instead.
 
 ## Configuration
 
-Copy [`site.example.json`](site.example.json) as `site.json`, either next to
+The app needs your company's Replicon addresses. They are the same for
+everyone in the company, so one person sets them up and shares them.
+
+**Joining colleagues** (the usual case): ask a colleague who already uses
+the app for the **configuration code**. They click **Partager la config**,
+which copies a single line starting with `RX1-`, and post it in an internal
+channel (Teams, not anywhere public). On first launch, paste it in the
+**Configuration requise** box at the top of the left panel and click
+**Importer le code**; Replicon opens. **Importer un fichier…** does the same
+with a `site.json` file.
+
+**First person in a company**: create `site.json` from
+[`site.example.json`](site.example.json), either next to
 `RepliconExport.exe` (or `replicon_app.py`) or in
-`%LOCALAPPDATA%\RepliconExport\`, and fill it in. Until it exists, the app
-shows these instructions instead of Replicon. `site.json` is in
-`.gitignore`: it is never committed.
+`%LOCALAPPDATA%\RepliconExport\`:
 
 | Key | Required | What |
 |---|---|---|
-| `sso_url` | yes | Replicon sign-in address, usually your company's SSO entry point, e.g. `https://eu3.replicon.com/<Company>/saml2/sp-sso/post?global=1` |
-| `home_url_pattern` | yes | Address of the Replicon home page once signed in, as a glob, e.g. `**/<Company>/home/**` |
-| `report_url` | yes | Address of the report page (`RunReport.aspx?ReportUri=...`), copied from the browser |
-| `default_user` | no | User ticked on first launch, Replicon format `LASTNAME, Firstname` |
-| `certificate_hosts` | no | Hosts whose client certificate is picked without asking, e.g. `["signin-cert.example.com"]` |
-| `certificate_issuer_hint` | no | Part of the issuer name to choose when several certificates fit |
-| `directory_server` | no | Active Directory server for the team list, e.g. `corp.example.com`; empty: no team list |
-| `directory_base_dn` | no | Where users are, e.g. `OU=Employees,DC=corp,DC=example,DC=com` |
+| `company` | yes | Company name as it appears in Replicon addresses: `https://eu3.replicon.com/<company>/...` |
+| `report_url` | yes | Address of the report page (`https://<region>-reports.replicon.com/r/reports/RunReport.aspx?ReportUri=...`), copied from the browser |
 | `sensitivity_label_id` | no | Microsoft Purview label added to the Excel file (see [Excel workbook](#excel-workbook)) |
-| `sensitivity_tenant_id` | no | Microsoft Entra tenant of that label |
+| `sensitivity_tenant_id` | no | Tenant of that label; detected from the PC's Microsoft Entra registration when empty |
+
+Everything else is derived or detected:
+
+- sign-in and home addresses: from `company` and the region (`eu3`,
+  `na2`...) in `report_url`;
+- the signed-in user, when no user is ticked: read in Replicon's footer
+  ("Session ouverte en tant que : ...");
+- the team list: Active Directory of the domain the PC belongs to;
+- the client certificate: picked automatically when only one fits.
+
+Older keys still work and win over what is derived: `sso_url`,
+`home_url_pattern`, `default_user`, `certificate_hosts`,
+`certificate_issuer_hint`, `directory_server`, `directory_base_dn`.
+`site.json` is in `.gitignore`: it is never committed. The configuration
+code holds only the shared keys (nothing personal) and is just a compressed
+copy of them, not encrypted: share it inside the company only.
+`py replicon_site.py --code` prints it too.
 
 ## Report
 
@@ -64,20 +95,22 @@ contain these columns: `Nom d'utilisateur`, `Date d'entrée`,
   month), user or **Toute l'équipe**, the CSV export file and the Excel file
   to build (leave it empty to skip the transformation).
 - **Users**: a checkbox list of you and your direct reports, read from
-  Active Directory (as the signed-in Windows user) on first launch when
-  `directory_server` is set, and saved in `settings.json`. Tick one or more
-  people; one person uses Replicon's quick user search, several use
-  "Sélectionner des utilisateurs spécifiques". **↻** refreshes the list; it
-  needs the company network or VPN.
+  Active Directory (as the signed-in Windows user) on first launch and saved
+  in `settings.json`. Tick one or more people; one person uses Replicon's
+  quick user search, several use "Sélectionner des utilisateurs
+  spécifiques". With nobody ticked, the export is for the person signed in
+  to Replicon. **↻** refreshes the list; it needs the company network or VPN.
 - **Ouvrir le CSV / Ouvrir l'Excel**: open the exported files in their
   default program.
+- **Mises à jour**: checks for a new version (see [Updates](#updates)).
+  **Partager la config**: copies the configuration code for colleagues.
 - **Right**: Replicon itself, with back, forward, reload or stop (✕ while a
   page loads) and an address bar. Log in there once; the session is kept.
 - **Bottom**: the current step and how long it has been running. Replicon
   is slow, so the timer shows that the app is still working.
 
-The client certificate for the hosts in `certificate_hosts` is chosen
-automatically, and the app signs in with the Windows work account as Edge
+The client certificate is chosen automatically when only one fits, and the
+app signs in with the Windows work account as Edge
 does (Microsoft Entra), which usually skips the MFA prompt when the app is
 installed or started with the system Python.
 
@@ -94,8 +127,8 @@ If your company requires a sensitivity label before editing Office files,
 set `sensitivity_label_id` and `sensitivity_tenant_id` in `site.json`: the
 workbook then carries that label and Excel does not ask. To find the IDs,
 label any workbook in Excel, rename a copy to `.zip` and open
-`docMetadata/LabelInfo.xml` (`id` and `siteId`). Only labels that do not
-encrypt can be applied this way.
+`docMetadata/LabelInfo.xml` (`id`, and `siteId` for the tenant). Only labels
+that do not encrypt can be applied this way.
 
 To run the transformation alone:
 

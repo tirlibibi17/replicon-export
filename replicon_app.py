@@ -49,21 +49,38 @@ try:
 except ImportError:
     __version__ = "dev"
 DEBUG_PORT = 9222
+GITHUB_REPO = "tirlibibi17/replicon-export"
+INSTALLER_NAME = "RepliconExport-Setup-{version}.exe"   # release file name
 
 # Company-specific values come from site.json (see replicon_site.py and
-# site.example.json), so that none of them is in the code.
-from replicon_site import SETTINGS as SITE, PATH as SITE_PATH, ERROR as SITE_ERROR
+# site.example.json), so that none of them is in the code. apply_site()
+# fills the globals below; it runs again after the configuration is imported.
+import replicon_site
 
-SSO_URL = SITE["sso_url"]
-HOME_PATTERN = SITE["home_url_pattern"]
-REPORT_URL = SITE["report_url"]
-DEFAULT_USER = SITE["default_user"]
+SITE = SITE_PATH = SITE_ERROR = None
+SSO_URL = HOME_PATTERN = REPORT_URL = DEFAULT_USER = ""
+# Client certificate: picked automatically when only one fits (any host).
+# For the hosts in site.json's certificate_hosts (optional), a valid one whose
+# issuer contains CERT_ISSUER_HINT is picked when several fit.
+CERT_AUTO_HOSTS, CERT_ISSUER_HINT = set(), ""
+# Team list: the PC's Windows domain, unless site.json names a server
+AD_SERVER = AD_BASE_DN = ""
 
-# Client certificate picked automatically (no "Sélectionner un certificat"
-# dialog) for these hosts. Among the certificates the site accepts, the app
-# takes a valid one whose issuer contains CERT_ISSUER_HINT, or the only one.
-CERT_AUTO_HOSTS = {h.lower() for h in SITE["certificate_hosts"]}
-CERT_ISSUER_HINT = SITE["certificate_issuer_hint"]
+
+def apply_site(reload=False):
+    global SITE, SITE_PATH, SITE_ERROR, SSO_URL, HOME_PATTERN, REPORT_URL, DEFAULT_USER
+    global CERT_AUTO_HOSTS, CERT_ISSUER_HINT, AD_SERVER, AD_BASE_DN
+    if reload:
+        replicon_site.reload()
+    SITE, SITE_PATH, SITE_ERROR = replicon_site.SETTINGS, replicon_site.PATH, replicon_site.ERROR
+    SSO_URL, HOME_PATTERN = SITE["sso_url"], SITE["home_url_pattern"]
+    REPORT_URL, DEFAULT_USER = SITE["report_url"], SITE["default_user"]
+    CERT_AUTO_HOSTS = {h.lower() for h in SITE["certificate_hosts"]}
+    CERT_ISSUER_HINT = SITE["certificate_issuer_hint"]
+    AD_SERVER, AD_BASE_DN = SITE["directory_server"], SITE["directory_base_dn"]
+
+
+apply_site()
 
 # Single sign-on with the Windows work account (like a signed-in Edge profile)
 USE_WINDOWS_ACCOUNT_SSO = True
@@ -175,8 +192,6 @@ def save_settings(data):
 # Team from the corporate directory (Active Directory)
 # ------------------------------------------------------------------
 
-AD_SERVER = SITE["directory_server"]        # empty: no team list from the directory
-AD_BASE_DN = SITE["directory_base_dn"]
 ACCOUNT_DISABLED = 0x2  # userAccountControl flag
 
 
@@ -201,9 +216,9 @@ def fetch_team_from_directory(account=None):
     no password and no extra package. One search finds your account and its
     directReports; each report is then read for its name. Disabled accounts
     (people who left) are skipped. Needs the company network or VPN.
+    Searches the domain the PC belongs to, unless site.json gives
+    directory_server and directory_base_dn.
     """
-    if not AD_SERVER or not AD_BASE_DN:
-        raise RuntimeError("annuaire non configuré (directory_server dans site.json)")
     import clr
     clr.AddReference("System.DirectoryServices")
     from System.DirectoryServices import DirectoryEntry, DirectorySearcher
@@ -212,8 +227,13 @@ def fetch_team_from_directory(account=None):
     if not account:
         raise RuntimeError("compte Windows inconnu")
 
-    root = DirectoryEntry(f"LDAP://{AD_SERVER}/{AD_BASE_DN}")
-    searcher = DirectorySearcher(root)
+    prefix = f"LDAP://{AD_SERVER}/" if AD_SERVER else "LDAP://"
+    if AD_SERVER and AD_BASE_DN:
+        root = DirectoryEntry(prefix + AD_BASE_DN)
+        searcher = DirectorySearcher(root)
+    else:
+        root = None
+        searcher = DirectorySearcher()   # the current user's domain
     searcher.Filter = (f"(&(objectCategory=person)(objectClass=user)"
                        f"(|(sAMAccountName={account})(cn={account})))")
     for prop in ("sn", "givenName", "directReports"):
@@ -231,7 +251,7 @@ def fetch_team_from_directory(account=None):
     reports = []
     for dn in me.Properties["directReports"]:
         # "/" separates the parts of an LDAP path, so escape it inside the DN
-        entry = DirectoryEntry(f"LDAP://{AD_SERVER}/{str(dn).replace('/', chr(92) + '/')}")
+        entry = DirectoryEntry(prefix + str(dn).replace('/', chr(92) + '/'))
         try:
             props = entry.Properties
             flags = props["userAccountControl"].Value
@@ -243,7 +263,8 @@ def fetch_team_from_directory(account=None):
         finally:
             entry.Dispose()
     searcher.Dispose()
-    root.Dispose()
+    if root is not None:
+        root.Dispose()
     return my_name, sorted(reports, key=str.lower)
 
 
@@ -379,9 +400,13 @@ def _pick_certificate(certificates):
 def on_certificate_requested(_sender, args):
     """Runs on the UI thread. Leaves the dialog in place if unsure."""
     try:
-        if str(args.Host).lower() not in CERT_AUTO_HOSTS:
+        certificates = args.MutuallyTrustedCertificates
+        if certificates.Count == 1:
+            cert = certificates[0]           # what Edge's automatic selection does
+        elif str(args.Host).lower() in CERT_AUTO_HOSTS:
+            cert = _pick_certificate(certificates)
+        else:
             return
-        cert = _pick_certificate(args.MutuallyTrustedCertificates)
         if cert is None:
             return
         args.SelectedCertificate = cert
@@ -418,7 +443,24 @@ def find_replicon_page(browser):
     raise RuntimeError("Page Replicon introuvable via CDP")
 
 
+def signed_in_user(page):
+    """Name in Replicon's footer: "Session ouverte en tant que : HUBERT, Nicolas"."""
+    text = page.evaluate("() => document.body ? document.body.innerText : ''")
+    match = re.search(r"Session ouverte en tant que\s*:\s*([^\n]+)", text or "")
+    return match.group(1).strip() if match else ""
+
+
 def apply_filters(page, params, log):
+    if not params["all_team_members"] and not params["users"]:
+        # Nobody ticked: the person signed in to Replicon
+        user = signed_in_user(page)
+        if not user:
+            raise RuntimeError("Utilisateur connecté introuvable dans la page Replicon : "
+                               "cochez un utilisateur")
+        log(f"Aucun utilisateur coché : utilisateur connecté, {user}")
+        params["users"] = [user]
+        params["signed_in_user"] = user
+
     if params["all_team_members"]:
         log("Filtre utilisateur désactivé : export de toute l'équipe")
     elif len(params["users"]) == 1:
@@ -591,8 +633,7 @@ def build_params(start, end, users, all_team, output, xlsx_output=""):
     if start > end:
         raise ValueError("La date de début doit précéder la date de fin")
     users = [u.strip() for u in (users or []) if u and u.strip()]
-    if not all_team and not users:
-        raise ValueError("Cochez au moins un utilisateur, ou « Toute l'équipe »")
+    # No user ticked: the export uses the person signed in to Replicon
     output = (output or "").strip()
     if not output:
         raise ValueError("Indiquez un fichier de sortie")
@@ -781,6 +822,46 @@ class NativeUi:
         title.AutoSize = True
         add(title)
 
+        # Setup: shown only while site.json is missing or incomplete
+        setup_title = WF.Label()
+        setup_title.Text = "Configuration requise"
+        setup_title.Font = bold_font
+        setup_title.ForeColor = Color.FromArgb(192, 57, 43)
+        setup_title.AutoSize = True
+        setup_hint = WF.Label()
+        setup_hint.Text = ("Collez le code de configuration (RX1-…) reçu de votre équipe, "
+                           "ou importez un fichier site.json.")
+        setup_hint.Font = ui_font
+        setup_hint.AutoSize = True
+        setup_hint.MaximumSize = Size(px(self.PANEL_WIDTH - 30), 0)
+        self.code_box = WF.TextBox()
+        self.code_box.Font = mono_font
+        self.code_box.Multiline = True
+        self.code_box.WordWrap = True
+        self.code_box.Height = px(64)
+        setup_row = WF.TableLayoutPanel()
+        setup_row.ColumnCount = 2
+        setup_row.RowCount = 1
+        setup_row.AutoSize = True
+        setup_row.ColumnStyles.Add(WF.ColumnStyle(WF.SizeType.Percent, 50.0))
+        setup_row.ColumnStyles.Add(WF.ColumnStyle(WF.SizeType.Percent, 50.0))
+        for column, (text, handler) in enumerate((
+                ("Importer le code", lambda s, e: self._import_code()),
+                ("Importer un fichier…", lambda s, e: self._import_file()))):
+            button = WF.Button()
+            button.Text = text
+            button.Font = ui_font
+            button.Height = px(30)
+            button.Dock = WF.DockStyle.Fill
+            button.Margin = WF.Padding(0, 0, px(2) if column == 0 else 0, 0)
+            self._on(button, "Click", handler)
+            setup_row.Controls.Add(button, column, 0)
+        add(setup_title, top=10)
+        add(setup_hint, top=2)
+        add(self.code_box, top=4)
+        add(setup_row, top=4)
+        self.setup_controls = [setup_title, setup_hint, self.code_box, setup_row]
+
         first, last = current_month_bounds()
 
         def date_picker(value):
@@ -829,6 +910,12 @@ class NativeUi:
         user_row.Controls.Add(self.user_list, 0, 0)
         user_row.Controls.Add(self.team_btn, 1, 0)
         add(user_row)
+        users_hint = WF.Label()
+        users_hint.Text = "Aucune case cochée : l'utilisateur connecté à Replicon."
+        users_hint.Font = ui_font
+        users_hint.ForeColor = Color.Gray
+        users_hint.AutoSize = True
+        add(users_hint, top=0)
         self.team = []
         self._set_team([DEFAULT_USER] if DEFAULT_USER else [],
                        checked=[DEFAULT_USER] if DEFAULT_USER else [])
@@ -905,6 +992,29 @@ class NativeUi:
             open_buttons.append(button)
         add(open_row, top=4)
 
+        tools_row = WF.TableLayoutPanel()
+        tools_row.ColumnCount = 2
+        tools_row.RowCount = 1
+        tools_row.AutoSize = True
+        tools_row.ColumnStyles.Add(WF.ColumnStyle(WF.SizeType.Percent, 50.0))
+        tools_row.ColumnStyles.Add(WF.ColumnStyle(WF.SizeType.Percent, 50.0))
+        self.update_btn = WF.Button()
+        self.update_btn.Text = f"Mises à jour ({__version__})"
+        self._tooltip.SetToolTip(self.update_btn, "Vérifier s'il existe une nouvelle version")
+        self.share_btn = WF.Button()
+        self.share_btn.Text = "Partager la config"
+        self._tooltip.SetToolTip(self.share_btn,
+                                 "Copier le code de configuration, à envoyer à vos collègues")
+        for column, button in enumerate((self.update_btn, self.share_btn)):
+            button.Font = ui_font
+            button.Height = px(28)
+            button.Dock = WF.DockStyle.Fill
+            button.Margin = WF.Padding(0, 0, px(2) if column == 0 else 0, 0)
+            tools_row.Controls.Add(button, column, 0)
+        self._on(self.update_btn, "Click", lambda s, e: self.updater.check_in_background(manual=True))
+        self._on(self.share_btn, "Click", lambda s, e: self._share_config())
+        add(tools_row, top=4)
+
         self.result_label = WF.Label()
         self.result_label.Font = ui_font
         self.result_label.AutoSize = True
@@ -920,7 +1030,7 @@ class NativeUi:
 
         self.inputs = [self.start_picker, self.end_picker, month_btn, self.user_list, self.team_btn,
                        self.all_team, self.output_box, browse, self.xlsx_box, browse_xlsx,
-                       self.run_btn] + open_buttons
+                       self.run_btn, self.update_btn] + open_buttons
         self.panel = panel
         self.scale = scale
 
@@ -968,11 +1078,19 @@ class NativeUi:
         except Exception:
             traceback.print_exc()
         self._apply_settings(load_settings())
+        self._show_setup(bool(SITE_ERROR))
         if SITE_ERROR:
             self.log(f"Configuration : {SITE_ERROR}")
-            self._show_result("site.json manquant ou incomplet, voir le journal", ok=False)
         elif SITE_PATH:
             self.log(f"Configuration : {SITE_PATH}")
+
+        from updater import Updater
+        self.updater = Updater(
+            APP_NAME, GITHUB_REPO, __version__, INSTALLER_NAME,
+            os.path.join(data_dir(), "update.json"),
+            quit_app=lambda: self.window.destroy(),   # safe from the updater's thread
+            log=print, lang="fr")
+        self.updater.start_daily_check()
         self._on(form, "FormClosing", lambda s, e: self._save_settings())
 
         self._update_nav()
@@ -1001,7 +1119,7 @@ class NativeUi:
             checked = [data["user"]] if data.get("user") else [u for u in [DEFAULT_USER] if u]
         team = data.get("team") or []
         self._set_team(team or [u for u in [DEFAULT_USER] if u], checked=checked)
-        if not team and AD_SERVER:
+        if not team and not SITE_ERROR:
             self._refresh_team()  # first launch: fill the list once, in the background
         self.all_team.Checked = bool(data.get("all_team_members", False))
         self.user_list.Enabled = not self.all_team.Checked
@@ -1264,7 +1382,76 @@ class NativeUi:
         except Exception as exc:
             self.log(f"ERREUR : {exc}")
             traceback.print_exc()
+        user = params.get("signed_in_user")
+        if user:
+            self.post(lambda: self._remember_user(user))
         self.post(lambda: self._finish(ok))
+
+    def _remember_user(self, user):
+        """Adds the signed-in user found in Replicon to the list, ticked."""
+        if user not in self.team:
+            self._set_team(self.team + [user], checked=self._checked_users() + [user])
+            self._save_settings()
+
+    # -- configuration (site.json) ----------------------------------
+
+    def _show_setup(self, visible):
+        for control in self.setup_controls:
+            control.Visible = visible
+        self.share_btn.Enabled = not visible
+        if visible:
+            self._show_result("Configuration requise : voir en haut du panneau", ok=False)
+
+    def _apply_configuration(self, data, source):
+        try:
+            path = replicon_site.save(data)
+        except (OSError, ValueError) as exc:
+            self._show_result(f"Configuration refusée : {exc}", ok=False)
+            return
+        apply_site(reload=True)
+        if SITE_ERROR:
+            self._show_result(f"Configuration incomplète : {SITE_ERROR}", ok=False)
+            return
+        self.code_box.Text = ""
+        self._show_setup(False)
+        self._show_result("Configuration importée", ok=True)
+        self.log(f"Configuration importée ({source}) : {path}")
+        if self._core() is not None:
+            self._core().Navigate(SSO_URL)     # open Replicon right away
+        if not self.team:
+            self._refresh_team()
+
+    def _import_code(self):
+        try:
+            data = replicon_site.decode_code(self.code_box.Text)
+        except ValueError as exc:
+            self._show_result(f"Code refusé : {exc}", ok=False)
+            return
+        self._apply_configuration(data, "code")
+
+    def _import_file(self):
+        dialog = self.WF.OpenFileDialog()
+        dialog.Filter = "Configuration (site.json)|*.json|Tous les fichiers (*.*)|*.*"
+        if dialog.ShowDialog(self.form) != self.WF.DialogResult.OK:
+            return
+        try:
+            data = replicon_site.read_file(dialog.FileName)
+        except (OSError, ValueError) as exc:
+            self._show_result(f"Fichier refusé : {exc}", ok=False)
+            return
+        self._apply_configuration(data, os.path.basename(dialog.FileName))
+
+    def _share_config(self):
+        """Copies the configuration code (shared values only, nothing personal)."""
+        try:
+            code = replicon_site.encode_code(replicon_site.read_file(SITE_PATH))
+            self.WF.Clipboard.SetText(code)
+        except Exception as exc:
+            self._show_result(f"Copie impossible : {exc}", ok=False)
+            return
+        self._show_result("Code de configuration copié : collez-le dans Teams "
+                          "(canal interne uniquement)", ok=True)
+        self.log("Code de configuration copié dans le presse-papiers")
 
     def _close_download_panel(self):
         """Closes Edge's "Téléchargements" panel, which stays open in the
@@ -1652,17 +1839,17 @@ ICON_ICO_B64 = (
 )
 
 
-# Shown instead of Replicon until site.json is in place
-SETUP_HTML = f"""<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8">
-<style>body{{font:15px "Segoe UI",sans-serif;max-width:720px;margin:48px auto;line-height:1.5}}
-code{{background:#8882;padding:1px 4px;border-radius:3px}}</style></head><body>
+# Shown instead of Replicon until the configuration is imported
+SETUP_HTML = """<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8">
+<style>body{font:15px "Segoe UI",sans-serif;max-width:640px;margin:48px auto;line-height:1.5}
+code{background:#8882;padding:1px 4px;border-radius:3px}</style></head><body>
 <h2>Configuration requise</h2>
-<p>Replicon Export a besoin d'un fichier <code>site.json</code> avec les adresses Replicon
-de votre entreprise.</p>
-<ol><li>Copiez <code>site.example.json</code> (dans le dépôt GitHub) en <code>site.json</code>,
-dans l'un de ces dossiers :<br>{"<br>".join(f"<code>{p}</code>" for p in __import__("replicon_site").candidate_paths())}</li>
-<li>Complétez au moins <code>sso_url</code>, <code>home_url_pattern</code> et <code>report_url</code>.</li>
-<li>Relancez l'application.</li></ol></body></html>"""
+<p>Replicon Export a besoin des adresses Replicon de votre entreprise.</p>
+<ol><li>Demandez le <b>code de configuration</b> (il commence par <code>RX1-</code>) à un
+collègue qui utilise déjà l'application : bouton <b>Partager la config</b>.</li>
+<li>Collez-le dans la zone <b>Configuration requise</b>, en haut à gauche, puis cliquez sur
+<b>Importer le code</b>. Ou importez un fichier <code>site.json</code>.</li></ol>
+<p>Replicon s'ouvre ensuite ici.</p></body></html>"""
 
 
 # ------------------------------------------------------------------
@@ -1741,6 +1928,22 @@ def self_test(report_path):
     check("Pilote Playwright", playwright_driver)
     check("WebView2 (pywebview)", webview2_backend)
     check("Icône (.NET)", icon)
+
+    def updater_module():
+        from updater import parse_version
+        assert parse_version("v1.2.3") == (1, 2, 3)
+        return "updater"
+
+    check("Mises à jour", updater_module)
+
+    def configuration_code():
+        sample = {"company": "Exemple", "report_url":
+                  "https://eu3-reports.replicon.com/r/reports/RunReport.aspx?ReportUri=x"}
+        decoded = replicon_site.decode_code(replicon_site.encode_code(sample))
+        assert replicon_site.complete(decoded)[0]["sso_url"].startswith("https://eu3.replicon.com/Exemple/")
+        return "code RX1"
+
+    check("Code de configuration", configuration_code)
 
     def directory_library():
         # Only loads the library: the build machine is not on the company network

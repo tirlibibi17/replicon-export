@@ -343,8 +343,9 @@ def write_workbook(entries, projects, xlsx_path, source_name=""):
 
     wb.calculation.fullCalcOnLoad = True  # Excel computes the formulas on open
     wb.save(xlsx_path)
-    if SENSITIVITY_LABEL_ID:
-        add_sensitivity_label(xlsx_path)
+    label_id, tenant_id = _site_label()
+    if label_id:
+        add_sensitivity_label(xlsx_path, label_id, tenant_id)
 
 
 # ------------------------------------------------------------------
@@ -353,14 +354,17 @@ def write_workbook(entries, projects, xlsx_path, source_name=""):
 # Some companies require a label before a file can be edited. A label that
 # does not encrypt is only metadata: a docMetadata/LabelInfo.xml part linked
 # from the package. Its two IDs come from site.json (sensitivity_label_id,
-# sensitivity_tenant_id); to find them, label any workbook in Excel and read
+# sensitivity_tenant_id, detected from the PC's Microsoft Entra registration
+# when empty); to find them, label any workbook in Excel and read
 # docMetadata/LabelInfo.xml inside the .xlsx (it is a zip file).
 # Empty values: no label. Encrypting labels cannot be applied this way.
 
 
 def _site_label():
+    """(label id, tenant id) from site.json, read at each call."""
     try:
-        from replicon_site import SETTINGS
+        import replicon_site
+        SETTINGS = replicon_site.SETTINGS
     except ImportError:
         return "", ""
     label = (SETTINGS.get("sensitivity_label_id") or "").strip("{} ")
@@ -368,7 +372,6 @@ def _site_label():
     return (label, tenant) if label and tenant else ("", "")
 
 
-SENSITIVITY_LABEL_ID, SENSITIVITY_SITE_ID = _site_label()
 SENSITIVITY_METHOD = "Privileged"   # as Excel writes it when the user picks the label
 
 _LABEL_PART = "docMetadata/LabelInfo.xml"
@@ -376,15 +379,15 @@ _LABEL_REL_TYPE = "http://schemas.microsoft.com/office/2020/02/relationships/cla
 _LABEL_CONTENT_TYPE = "application/vnd.ms-office.classificationlabels+xml"
 
 
-def add_sensitivity_label(xlsx_path):
+def add_sensitivity_label(xlsx_path, label_id, tenant_id):
     """Adds the label part to a saved .xlsx, as Excel does when you pick it."""
     import zipfile
 
     label_xml = (
         '<?xml version="1.0" encoding="utf-8" standalone="yes"?>'
         '<clbl:labelList xmlns:clbl="http://schemas.microsoft.com/office/2020/mipLabelMetadata">'
-        f'<clbl:label id="{{{SENSITIVITY_LABEL_ID}}}" enabled="1" method="{SENSITIVITY_METHOD}" '
-        f'siteId="{{{SENSITIVITY_SITE_ID}}}" contentBits="0" removed="0" />'
+        f'<clbl:label id="{{{label_id}}}" enabled="1" method="{SENSITIVITY_METHOD}" '
+        f'siteId="{{{tenant_id}}}" contentBits="0" removed="0" />'
         '</clbl:labelList>'
     )
     tmp_path = xlsx_path + ".label.tmp"
@@ -424,6 +427,14 @@ def transform_file(csv_path, xlsx_path):
     resources = len({e["Ressource"] for e in entries})
     summary = (f"{len(entries)} saisies ({worked} travail, {len(entries) - worked} absence), "
                f"{resources} ressource(s), {len(projects)} projets")
+    try:
+        import replicon_site
+        wanted = bool(replicon_site.SETTINGS.get("sensitivity_label_id"))
+    except ImportError:
+        wanted = False
+    if wanted and not _site_label()[0]:
+        summary += (". ATTENTION : étiquette de confidentialité non appliquée (tenant Microsoft "
+                    "Entra introuvable : ajoutez sensitivity_tenant_id à la configuration)")
     unknown = unknown_hours(entries)
     if unknown:
         values = ", ".join(f"{h:.2f}".replace(".", ",") for h in unknown)
