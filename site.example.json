@@ -1,0 +1,12 @@
+{
+  "sso_url": "https://eu3.replicon.com/YourCompany/saml2/sp-sso/post?global=1",
+  "home_url_pattern": "**/YourCompany/home/**",
+  "report_url": "https://eu3-reports.replicon.com/r/reports/RunReport.aspx?ReportUri=urn%3areplicon-tenant%3a<tenant-id>%3areport%3a<report-id>",
+  "default_user": "LASTNAME, Firstname",
+  "certificate_hosts": [],
+  "certificate_issuer_hint": "",
+  "directory_server": "",
+  "directory_base_dn": "",
+  "sensitivity_label_id": "",
+  "sensitivity_tenant_id": ""
+}

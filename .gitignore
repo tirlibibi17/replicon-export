@@ -1,0 +1,13 @@
+.idea/
+.venv/
+*.csv
+*.xlsx
+*.lnk
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec
+replicon_version.py
+selftest*.txt
+site.json

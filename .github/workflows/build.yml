@@ -1,0 +1,138 @@
+name: Build exe and installer
+
+# Builds the portable version (RepliconExport-portable-<version>.zip) and the
+# installer (RepliconExport-Setup-<version>.exe), and attaches both to the
+# release, when a tag like v1.0.0 is pushed (tools\release.bat does it) or a
+# release is published on GitHub's website. Pushes to main build too, as a
+# check (files kept as a run artifact for 7 days).
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write  # needed to create releases and upload files to them
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # full history and tags, for the release notes
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Work out the version
+        id: version
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "release" ]; then
+            tag="${{ github.event.release.tag_name }}"
+          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            tag="${{ github.ref_name }}"
+          else
+            tag="0.0.${{ github.run_number }}"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "number=${tag#v}" >> "$GITHUB_OUTPUT"
+          # Shown in the window title
+          echo "__version__ = \"${tag#v}\"" > replicon_version.py
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Check the scripts (compile and self-test)
+        run: |
+          python -m py_compile replicon_app.py replicon_transform.py
+          python replicon_app.py --selftest selftest-script.txt
+          if ($LASTEXITCODE -ne 0) { Get-Content selftest-script.txt; exit 1 }
+          Get-Content selftest-script.txt
+
+      - name: Build exe
+        # One folder rather than one file: the app carries Playwright's driver
+        # (Node.js) and the WebView2 / .NET libraries, and a one-file exe
+        # would unpack all of it to a temp folder at every launch.
+        # --collect-data brings the non-Python files those packages need:
+        # Playwright's driver, pywebview's WebView2 DLLs, pythonnet's runtime.
+        run: >
+          pyinstaller --noconfirm --onedir --noconsole --icon replicon.ico
+          --name RepliconExport
+          --collect-data playwright
+          --collect-data webview
+          --collect-data pythonnet
+          --collect-data clr_loader
+          --hidden-import webview.platforms.edgechromium
+          --hidden-import webview.platforms.winforms
+          --hidden-import replicon_transform
+          --hidden-import replicon_site
+          --hidden-import replicon_version
+          replicon_app.py
+
+      - name: Self-test the exe (dependencies bundled)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\RepliconExport\RepliconExport.exe -ArgumentList "--selftest", "selftest-exe.txt" -Wait -PassThru
+          if (Test-Path selftest-exe.txt) { Get-Content selftest-exe.txt }
+          if ($p.ExitCode -ne 0) { Write-Error "RepliconExport.exe --selftest failed ($($p.ExitCode))"; exit 1 }
+          if (-not (Test-Path selftest-exe.txt)) { Write-Error "no self-test report"; exit 1 }
+          Write-Host "Self-test passed"
+
+      - name: Build portable zip
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist\RepliconExport -DestinationPath "dist\RepliconExport-portable-${{ steps.version.outputs.number }}.zip"
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "/DMyAppVersion=${{ steps.version.outputs.number }}" installer\replicon.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: RepliconExport-${{ steps.version.outputs.number }}
+          # Artifacts count against the plan's storage (500 MB on GitHub Free);
+          # release files do not, so keep run artifacts only briefly.
+          retention-days: 7
+          path: |
+            dist/RepliconExport-portable-*.zip
+            dist/RepliconExport-Setup-*.exe
+            selftest-exe.txt
+
+      - name: Attach files to the release created on GitHub's website
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: gh release upload "${{ steps.version.outputs.tag }}" dist/RepliconExport-portable-*.zip dist/RepliconExport-Setup-*.exe --clobber
+
+      - name: Publish release for a pushed tag
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        # Publishing a release on GitHub's website also creates its tag, which
+        # starts this run too: the "release" run attaches the files, so skip.
+        run: |
+          tag="${{ steps.version.outputs.tag }}"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "Release $tag already exists (published on GitHub's website); the release run attaches the files."
+          else
+            # Notes from the git history (a release created here does not start
+            # the "Release notes" workflow, so they are written now)
+            python tools/release_notes.py "$tag" > release-notes.md
+            gh release create "$tag" dist/RepliconExport-portable-*.zip dist/RepliconExport-Setup-*.exe --title "Replicon Export $tag" --notes-file release-notes.md
+          fi
