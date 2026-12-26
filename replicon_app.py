@@ -203,6 +203,46 @@ def replicon_name(last_name, first_name):
     return f"{last_name.strip().upper()}, {first_name.strip()}"
 
 
+def file_type_icon(extension):
+    """Small icon that Explorer shows for a file type (e.g. ".xlsx": Excel's,
+    as installed on this PC), as a .NET Bitmap; None if not available.
+    The file does not need to exist (SHGFI_USEFILEATTRIBUTES)."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        from System import IntPtr
+        from System.Drawing import Icon
+
+        class SHFILEINFOW(ctypes.Structure):
+            _fields_ = [("hIcon", wintypes.HANDLE), ("iIcon", ctypes.c_int),
+                        ("dwAttributes", wintypes.DWORD),
+                        ("szDisplayName", ctypes.c_wchar * 260),
+                        ("szTypeName", ctypes.c_wchar * 80)]
+
+        SHGFI_ICON, SHGFI_SMALLICON, SHGFI_USEFILEATTRIBUTES = 0x100, 0x1, 0x10
+        FILE_ATTRIBUTE_NORMAL = 0x80
+        info = SHFILEINFOW()
+        shell32 = ctypes.windll.shell32
+        shell32.SHGetFileInfoW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD,
+                                           ctypes.POINTER(SHFILEINFOW), wintypes.UINT,
+                                           wintypes.UINT]
+        shell32.SHGetFileInfoW.restype = ctypes.c_void_p
+        if not shell32.SHGetFileInfoW("file" + extension, FILE_ATTRIBUTE_NORMAL,
+                                      ctypes.byref(info), ctypes.sizeof(info),
+                                      SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES):
+            return None
+        if not info.hIcon:
+            return None
+        try:
+            # ToBitmap copies the picture, so the Windows icon can be freed
+            return Icon.FromHandle(IntPtr(info.hIcon)).ToBitmap()
+        finally:
+            ctypes.windll.user32.DestroyIcon(info.hIcon)
+    except Exception:
+        traceback.print_exc()
+        return None
+
+
 def _ldap_escape(value):
     """Escapes a value for an LDAP search filter (RFC 4515)."""
     for char, code in (("\\", r"\5c"), ("*", r"\2a"), ("(", r"\28"),
@@ -988,10 +1028,17 @@ class NativeUi:
         open_row.ColumnStyles.Add(WF.ColumnStyle(WF.SizeType.Percent, 50.0))
         open_row.ColumnStyles.Add(WF.ColumnStyle(WF.SizeType.Percent, 50.0))
         open_buttons = []
-        for column, (text, box) in enumerate((("Ouvrir le CSV", self.output_box),
-                                               ("Ouvrir l'Excel", self.xlsx_box))):
+        for column, (text, box, extension) in enumerate((
+                ("Ouvrir le CSV", self.output_box, ".csv"),
+                ("Ouvrir l'Excel", self.xlsx_box, ".xlsx"))):
             button = WF.Button()
             button.Text = text
+            icon = file_type_icon(extension)
+            if icon is not None:
+                button.Image = icon
+                button.TextImageRelation = WF.TextImageRelation.ImageBeforeText
+                button.ImageAlign = ContentAlignment.MiddleCenter
+                button.TextAlign = ContentAlignment.MiddleCenter
             button.Font = ui_font
             button.Height = px(30)
             button.Dock = WF.DockStyle.Fill
