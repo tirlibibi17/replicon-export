@@ -773,12 +773,56 @@ def request_stop():
             pass
 
 
-def _driver_pid(pw):
-    """Process id of Playwright's driver (internal attributes; None if they change)."""
+def _child_processes(name):
+    """Ids of this process's direct children named `name` (Windows), as a set."""
     try:
-        return pw._impl_obj._connection._transport._proc.pid
+        import ctypes
+        from ctypes import wintypes
+
+        class PROCESSENTRY32W(ctypes.Structure):
+            _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                        ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+                        ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                        ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
+                        ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
+
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        snapshot = kernel32.CreateToolhelp32Snapshot(0x2, 0)     # TH32CS_SNAPPROCESS
+        if not snapshot or snapshot == wintypes.HANDLE(-1).value:
+            return set()
+        found, me = set(), os.getpid()
+        try:
+            entry = PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+            ok = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+            while ok:
+                if entry.th32ParentProcessID == me and entry.szExeFile.lower() == name.lower():
+                    found.add(entry.th32ProcessID)
+                ok = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+        finally:
+            kernel32.CloseHandle(snapshot)
+        return found
     except Exception:
-        return None
+        return set()
+
+
+def _driver_pid(pw, node_before=frozenset()):
+    """Process id of Playwright's driver, or None.
+
+    First Playwright's internal attributes; then, since those change between
+    versions, the node.exe child process that appeared when Playwright
+    started (the WebView2 processes are msedgewebview2.exe, not node.exe)."""
+    try:
+        pid = pw._impl_obj._connection._transport._proc.pid
+        if pid:
+            return pid
+    except Exception:
+        pass
+    new = _child_processes("node.exe") - set(node_before)
+    return min(new) if len(new) == 1 else (sorted(new)[0] if new else None)
 
 
 def run_export(params, log):
@@ -791,8 +835,9 @@ def run_export(params, log):
         )
 
     check_stop()
+    node_before = _child_processes("node.exe")
     with sync_playwright() as pw:
-        pid = _driver_pid(pw)
+        pid = _driver_pid(pw, node_before)
         if pid:
             _driver_pids.append(pid)
         try:
@@ -2769,9 +2814,10 @@ def self_test(report_path):
 
     def playwright_driver():
         # Starts Playwright's bundled driver (no browser is needed)
+        node_before = _child_processes("node.exe")
         with sync_playwright() as pw:
             # "Arrêter l'export" shuts this process down to end a stuck wait
-            pid = _driver_pid(pw)
+            pid = _driver_pid(pw, node_before)
             assert pid, "driver process not found (Playwright internals changed?)"
             return f"chromium API {'ok' if pw.chromium else 'missing'}, driver pid {pid}"
 
