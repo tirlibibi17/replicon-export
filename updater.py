@@ -46,6 +46,7 @@ import webbrowser
 VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 CHECK_INTERVAL_S = 24 * 3600
 FIRST_CHECK_DELAY_S = 30          # leave the network and the app time to start
+STARTUP_CHECK_DELAY_S = 5         # on_start=True: check soon after the window opens
 TIMEOUT_S = 20
 
 # MessageBoxW flags and answers
@@ -150,10 +151,15 @@ class Updater:
         self._busy = threading.Lock()
 
     # ----- public ---------------------------------------------------------
-    def start_daily_check(self):
-        """Automatic check FIRST_CHECK_DELAY_S after start, then once a day."""
+    def start_daily_check(self, on_start=False):
+        """Automatic check FIRST_CHECK_DELAY_S after start, then once a day.
+
+        With on_start=True the first check always runs, even if the last
+        one was less than a day ago."""
         def loop():
-            time.sleep(FIRST_CHECK_DELAY_S)
+            time.sleep(STARTUP_CHECK_DELAY_S if on_start else FIRST_CHECK_DELAY_S)
+            if on_start:
+                self._check(manual=False)
             while True:
                 if self._due():
                     self._check(manual=False)

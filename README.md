@@ -30,9 +30,9 @@ first install (*More info* > *Run anyway*).
 
 ### Updates
 
-The installed version checks for a new release once a day, and **Mises à
-jour** checks at once (it shows the running version). When a new version
-is out, a dialog offers to install it (**Installer et redémarrer**) or to
+The installed version checks for a new release at startup and then once a
+day while it stays open, and **Mises à jour** checks at once (it shows the
+running version). When a new version is out, a dialog offers to install it (**Installer et redémarrer**) or to
 wait; **Afficher les nouveautés** shows the release notes in the dialog, and
 a link opens the release on GitHub.
 The button's tooltip shows the running version (also in the window title).

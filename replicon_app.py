@@ -1532,7 +1532,7 @@ class NativeUi:
             os.path.join(data_dir(), "update.json"),
             quit_app=lambda: self.window.destroy(),   # safe from the updater's thread
             log=print, lang="fr", ask=self._ask_update)
-        self.updater.start_daily_check()
+        self.updater.start_daily_check(on_start=True)
         self._on(form, "FormClosing", lambda s, e: self._save_settings())
 
         self._update_nav()
