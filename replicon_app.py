@@ -511,10 +511,13 @@ def apply_filters(page, params, log):
     else:
         select_specific_users(page, params["users"], log)
 
-    page.get_by_role("link", name=re.compile(r"Date d'entrée combobox.*")).click()
+    set_dates(page, params["start_fr"], params["end_fr"])
 
-    for label, value in (("Date de début :", params["start_fr"]),
-                         ("Date de fin :", params["end_fr"])):
+
+def set_dates(page, start_fr, end_fr):
+    """Opens the "Date d'entrée" filter and types the start and end dates."""
+    page.get_by_role("link", name=re.compile(r"Date d'entrée combobox.*")).click()
+    for label, value in (("Date de début :", start_fr), ("Date de fin :", end_fr)):
         box = page.get_by_role("textbox", name=label)
         box.fill(value)
         box.press("Enter")
@@ -670,9 +673,24 @@ def run_export(params, log):
     run_transform(params, log)
 
 
+def keeps_user_filter(page, params):
+    """After an export the page keeps its filters. Checks that the user
+    filter still holds the ticked people (it reads "Tous" when it was reset)."""
+    if params["all_team_members"]:
+        return True
+    name = page.get_by_role("link", name=USER_FILTER_LINK).first.inner_text(timeout=30000)
+    # Visible text "Tous Utilisateur(s)", or the accessible name
+    # "Utilisateur combobox Tous ...", when the filter was reset
+    return not re.search(r"^\s*(Utilisateur\s+combobox\s+)?Tous\b", name or "")
+
+
 def export_in_slices(browser, page, params, slices, log):
-    """One report per slice (same users and filters), then the CSV files are
-    joined into params["output"]. The slice files are removed afterwards."""
+    """One report per slice, then the CSV files are joined into
+    params["output"]; the slice files are removed afterwards.
+    The first slice sets every filter. After an export the page keeps its
+    filters, so the next slices only change the dates; if the user filter
+    was reset, or the dates cannot be set, the report is reloaded and every
+    filter set again for that slice."""
     from replicon_transform import combine_exports
 
     log(f"Période découpée en {len(slices)} tranches")
@@ -682,13 +700,26 @@ def export_in_slices(browser, page, params, slices, log):
     try:
         for number, (start_fr, end_fr) in enumerate(slices, start=1):
             log(f"Tranche {number}/{len(slices)} : {start_fr} -> {end_fr}")
-            page.goto(REPORT_URL, wait_until="networkidle", timeout=PAGE_TIMEOUT_MS)
             slice_params = dict(params, start_fr=start_fr, end_fr=end_fr)
-            apply_filters(page, slice_params, log)
-            # The signed-in user found in the first slice is reused for the next ones
-            params["users"] = slice_params["users"]
-            if slice_params.get("signed_in_user"):
-                params["signed_in_user"] = slice_params["signed_in_user"]
+            reuse = number > 1
+            if reuse:
+                try:
+                    # The export posted the page back: wait until it is ready again
+                    page.wait_for_load_state("networkidle", timeout=PAGE_TIMEOUT_MS)
+                    if not keeps_user_filter(page, params):
+                        raise RuntimeError("filtre utilisateur réinitialisé")
+                    set_dates(page, start_fr, end_fr)
+                    log("  Filtres conservés, dates modifiées")
+                except Exception as exc:
+                    log(f"  Filtres non conservés ({exc}) : rechargement du rapport")
+                    reuse = False
+            if not reuse:
+                page.goto(REPORT_URL, wait_until="networkidle", timeout=PAGE_TIMEOUT_MS)
+                apply_filters(page, slice_params, log)
+                # The signed-in user found in the first slice is reused for the next ones
+                params["users"] = slice_params["users"]
+                if slice_params.get("signed_in_user"):
+                    params["signed_in_user"] = slice_params["signed_in_user"]
             part = f"{base}.tranche{number}{ext}"
             export_excel(browser, page, part, log)
             parts.append(part)
