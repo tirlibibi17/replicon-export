@@ -243,6 +243,41 @@ def file_type_icon(extension):
         return None
 
 
+# Glyphs of Windows' icon font (Segoe Fluent Icons on Windows 11, Segoe MDL2
+# Assets on Windows 10): the icons of the Settings app
+GLYPH_DOWNLOAD, GLYPH_SETTINGS, GLYPH_SYNC, GLYPH_COPY = 0xE896, 0xE713, 0xE895, 0xE8C8
+
+
+def glyph_icon(code, size, color):
+    """Bitmap of one glyph of Windows' icon font, `size` pixels square, in
+    `color` (a System.Drawing.Color); None when neither font is installed."""
+    try:
+        from System.Drawing import (Bitmap, Font, Graphics, GraphicsUnit, RectangleF,
+                                    SolidBrush, StringAlignment, StringFormat)
+        from System.Drawing.Text import TextRenderingHint
+
+        for family in ("Segoe Fluent Icons", "Segoe MDL2 Assets"):
+            font = Font(family, float(size) * 0.8, GraphicsUnit.Pixel)
+            if font.Name != family:          # Windows substituted another font
+                font.Dispose()
+                continue
+            bitmap = Bitmap(size, size)
+            graphics = Graphics.FromImage(bitmap)
+            graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit
+            layout = StringFormat()
+            layout.Alignment = StringAlignment.Center
+            layout.LineAlignment = StringAlignment.Center
+            brush = SolidBrush(color)
+            graphics.DrawString(chr(code), font, brush,
+                                RectangleF(0.0, 0.0, float(size), float(size)), layout)
+            for item in (brush, layout, graphics, font):
+                item.Dispose()
+            return bitmap
+    except Exception:
+        traceback.print_exc()
+    return None
+
+
 def _ldap_escape(value):
     """Escapes a value for an LDAP search filter (RFC 4515)."""
     for char, code in (("\\", r"\5c"), ("*", r"\2a"), ("(", r"\28"),
@@ -1171,6 +1206,7 @@ class NativeUi:
         self.run_btn.Text = "Lancer l'export"
         self.run_btn.Font = bold_font
         self.run_btn.Height = px(36)
+        self._icon(self.run_btn, GLYPH_DOWNLOAD, px(18), Color.FromArgb(0, 95, 184))
         self._on(self.run_btn, "Click", lambda s, e: self._start_export())
         add(self.run_btn, top=14)
 
@@ -1203,11 +1239,11 @@ class NativeUi:
         add(open_row, top=4)
 
         tools_row = WF.TableLayoutPanel()
-        tools_row.ColumnCount = 3
+        tools_row.ColumnCount = 2
         tools_row.RowCount = 1
         tools_row.AutoSize = True
-        for _ in range(3):
-            tools_row.ColumnStyles.Add(WF.ColumnStyle(WF.SizeType.Percent, 33.3))
+        for _ in range(2):
+            tools_row.ColumnStyles.Add(WF.ColumnStyle(WF.SizeType.Percent, 50.0))
         self.config_btn = WF.Button()
         self.config_btn.Text = "Configurer…"
         self._tooltip.SetToolTip(self.config_btn, "Voir ou modifier les adresses Replicon")
@@ -1215,19 +1251,16 @@ class NativeUi:
         self.update_btn.Text = "Mises à jour"
         self._tooltip.SetToolTip(self.update_btn,
                                  f"Version {__version__} : vérifier s'il en existe une nouvelle")
-        self.share_btn = WF.Button()
-        self.share_btn.Text = "Partager"
-        self._tooltip.SetToolTip(self.share_btn,
-                                 "Copier le code de configuration, à envoyer à vos collègues")
-        for column, button in enumerate((self.config_btn, self.share_btn, self.update_btn)):
+        for column, (button, glyph) in enumerate(((self.config_btn, GLYPH_SETTINGS),
+                                                  (self.update_btn, GLYPH_SYNC))):
             button.Font = ui_font
-            button.Height = px(28)
+            button.Height = px(30)
             button.Dock = WF.DockStyle.Fill
-            button.Margin = WF.Padding(0, 0, px(2) if column < 2 else 0, 0)
+            button.Margin = WF.Padding(0, 0, px(2) if column == 0 else 0, 0)
+            self._icon(button, glyph, px(16))
             tools_row.Controls.Add(button, column, 0)
         self._on(self.config_btn, "Click", lambda s, e: self._edit_configuration())
         self._on(self.update_btn, "Click", lambda s, e: self.updater.check_in_background(manual=True))
-        self._on(self.share_btn, "Click", lambda s, e: self._share_config())
         add(tools_row, top=4)
 
         self.result_label = WF.Label()
@@ -1627,7 +1660,6 @@ class NativeUi:
     def _show_setup(self, visible):
         for control in self.setup_controls:
             control.Visible = visible
-        self.share_btn.Enabled = not visible
         if visible:
             self._show_result("Configuration requise : voir en haut du panneau", ok=False)
 
@@ -1758,15 +1790,41 @@ class NativeUi:
         cancel.DialogResult = WF.DialogResult.Cancel
         save = WF.Button()
         save.Text = "Enregistrer"
-        for button in (cancel, save):
+        copy = WF.Button()
+        copy.Text = "Copier le code"
+        self._tooltip.SetToolTip(copy, "Copier le code de configuration de ces valeurs, "
+                                       "à envoyer à vos collègues (canal interne)")
+        self._icon(copy, GLYPH_COPY, int(16 * self.scale))
+        for button in (cancel, save, copy):
             button.AutoSize = True
             buttons.Controls.Add(button)
+        copy.Margin = WF.Padding(0, copy.Margin.Top, int(24 * self.scale), copy.Margin.Bottom)
         add(buttons, top=6)
         dialog.AcceptButton, dialog.CancelButton = save, cancel
+
+        def on_copy(_sender, _args):
+            """Copies the code of the values shown (shared values only, nothing personal)."""
+            problem = refresh()
+            if problem:
+                error.ForeColor = Color.FromArgb(192, 57, 43)
+                error.Text = f"Configuration incomplète : {problem}"
+                return
+            try:
+                WF.Clipboard.SetText(replicon_site.encode_code(collect()))
+            except Exception as exc:
+                error.ForeColor = Color.FromArgb(192, 57, 43)
+                error.Text = f"Copie impossible : {exc}"
+                return
+            error.ForeColor = Color.FromArgb(30, 132, 73)
+            error.Text = "Code copié : collez-le dans un canal interne (Teams)."
+            self.log("Code de configuration copié dans le presse-papiers")
+
+        self._on(copy, "Click", on_copy)
 
         def on_save(_sender, _args):
             problem = refresh()
             if problem:
+                error.ForeColor = Color.FromArgb(192, 57, 43)
                 error.Text = f"Configuration incomplète : {problem}"
                 return
             dialog.DialogResult = WF.DialogResult.OK
@@ -1800,17 +1858,17 @@ class NativeUi:
             return
         self._apply_configuration(data, os.path.basename(dialog.FileName))
 
-    def _share_config(self):
-        """Copies the configuration code (shared values only, nothing personal)."""
-        try:
-            code = replicon_site.encode_code(replicon_site.read_file(SITE_PATH))
-            self.WF.Clipboard.SetText(code)
-        except Exception as exc:
-            self._show_result(f"Copie impossible : {exc}", ok=False)
+    def _icon(self, button, glyph, size, color=None):
+        """Icon before the button's text, both centred; nothing if the icon
+        font is missing."""
+        from System.Drawing import ContentAlignment, SystemColors
+        image = glyph_icon(glyph, size, color if color is not None else SystemColors.ControlText)
+        if image is None:
             return
-        self._show_result("Code de configuration copié : collez-le dans Teams "
-                          "(canal interne uniquement)", ok=True)
-        self.log("Code de configuration copié dans le presse-papiers")
+        button.Image = image
+        button.TextImageRelation = self.WF.TextImageRelation.ImageBeforeText
+        button.ImageAlign = ContentAlignment.MiddleCenter
+        button.TextAlign = ContentAlignment.MiddleCenter
 
     def _hook_download_panel(self):
         """While an export runs, closes Edge's download panel as soon as it
@@ -2224,7 +2282,7 @@ code{background:#8882;padding:1px 4px;border-radius:3px}</style></head><body>
 <h2>Configuration requise</h2>
 <p>Replicon Export a besoin des adresses Replicon de votre entreprise.</p>
 <ol><li>Demandez le <b>code de configuration</b> (il commence par <code>RX1-</code>) à un
-collègue qui utilise déjà l'application : bouton <b>Partager</b>.</li>
+collègue qui utilise déjà l'application : <b>Configurer…</b>, puis <b>Copier le code</b>.</li>
 <li>Collez-le dans la zone <b>Configuration requise</b>, en haut à gauche, puis cliquez sur
 <b>Importer le code</b>. Ou importez un fichier <code>site.json</code>, ou saisissez les
 valeurs une à une (<b>Saisir les valeurs…</b>).</li></ol>

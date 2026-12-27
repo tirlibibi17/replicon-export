@@ -44,8 +44,8 @@ The app needs your company's Replicon addresses. They are the same for
 everyone in the company, so one person sets them up and shares them.
 
 **Joining colleagues** (the usual case): ask a colleague who already uses
-the app for the **configuration code**. They click **Partager**,
-which copies a single line starting with `RX1-`, and post it in an internal
+the app for the **configuration code**. They click **Configurer…**
+then **Copier le code**, which copies a single line starting with `RX1-`, and post it in an internal
 channel (Teams, not anywhere public). On first launch, paste it in the
 **Configuration requise** box at the top of the left panel and click
 **Importer le code**; Replicon opens. **Importer un fichier…** does the same
@@ -114,9 +114,9 @@ contain these columns: `Nom d'utilisateur`, `Date d'entrée`,
   to Replicon. **↻** refreshes the list; it needs the company network or VPN.
 - **Ouvrir le CSV / Ouvrir l'Excel**: open the exported files in their
   default program.
-- **Configurer…**: view or change the Replicon settings. **Partager**:
-  copies the configuration code for colleagues. **Mises à jour**: checks for
-  a new version (see [Updates](#updates)).
+- **Configurer…**: view or change the Replicon settings; **Copier le code**
+  in that dialog copies the configuration code for colleagues. **Mises à
+  jour**: checks for a new version (see [Updates](#updates)).
 - **Right**: Replicon itself, with back, forward, reload or stop (✕ while a
   page loads) and an address bar. Log in there once; the session is kept.
 - **Bottom**: the current step and how long it has been running. Replicon
