@@ -515,8 +515,24 @@ def apply_filters(page, params, log):
 
 
 def set_dates(page, start_fr, end_fr):
-    """Opens the "Date d'entrée" filter and types the start and end dates."""
-    page.get_by_role("link", name=re.compile(r"Date d'entrée combobox.*")).click()
+    """Opens the "Date d'entrée" filter and types the start and end dates.
+
+    The filter link toggles its panel: it is clicked only when the date boxes
+    are hidden (a click on an open panel would close it), and again if they
+    do not show up, e.g. when the page was still reloading after an export."""
+    link = page.get_by_role("link", name=re.compile(r"Date d'entrée combobox.*"))
+    start_box = page.get_by_role("textbox", name="Date de début :")
+    for _attempt in range(3):
+        if start_box.is_visible():
+            break
+        link.click()
+        try:
+            start_box.wait_for(state="visible", timeout=10000)
+            break
+        except Exception:
+            page.wait_for_timeout(1500)
+    else:
+        raise RuntimeError("le champ « Date de début » ne s'affiche pas")
     for label, value in (("Date de début :", start_fr), ("Date de fin :", end_fr)):
         box = page.get_by_role("textbox", name=label)
         box.fill(value)
@@ -704,8 +720,13 @@ def export_in_slices(browser, page, params, slices, log):
             reuse = number > 1
             if reuse:
                 try:
-                    # The export posted the page back: wait until it is ready again
-                    page.wait_for_load_state("networkidle", timeout=PAGE_TIMEOUT_MS)
+                    # The export posted the page back: wait until it is loaded again.
+                    # Not "networkidle": Replicon keeps requesting in the
+                    # background, so that wait can last until its timeout.
+                    page.wait_for_load_state("load", timeout=PAGE_TIMEOUT_MS)
+                    page.get_by_role("link", name=re.compile(r"Date d'entrée combobox.*")) \
+                        .wait_for(state="visible", timeout=PAGE_TIMEOUT_MS)
+                    page.wait_for_timeout(1000)
                     if not keeps_user_filter(page, params):
                         raise RuntimeError("filtre utilisateur réinitialisé")
                     set_dates(page, start_fr, end_fr)
@@ -1574,6 +1595,7 @@ class NativeUi:
             return
 
         self._save_settings()
+        self._hook_download_panel()
         self.busy = True
         self.result_label.Text = ""
         self.run_btn.Text = "Export en cours…"
@@ -1789,6 +1811,25 @@ class NativeUi:
         self._show_result("Code de configuration copié : collez-le dans Teams "
                           "(canal interne uniquement)", ok=True)
         self.log("Code de configuration copié dans le presse-papiers")
+
+    def _hook_download_panel(self):
+        """While an export runs, closes Edge's download panel as soon as it
+        opens (between slices too), instead of only at the end."""
+        if getattr(self, "_download_panel_hooked", False):
+            return
+        core = self.wv.CoreWebView2
+        if core is None:
+            return
+
+        def on_changed(sender, _args):
+            if self.busy and sender.IsDefaultDownloadDialogOpen:
+                sender.CloseDefaultDownloadDialog()
+
+        try:
+            self._on(core, "IsDefaultDownloadDialogOpenChanged", on_changed)
+            self._download_panel_hooked = True
+        except Exception:  # older WebView2 without this event
+            traceback.print_exc()
 
     def _close_download_panel(self):
         """Closes Edge's "Téléchargements" panel, which stays open in the
