@@ -658,20 +658,73 @@ def run_export(params, log):
         page.goto(SSO_URL)
         page.wait_for_url(HOME_PATTERN, timeout=LOGIN_TIMEOUT_MS)
 
-        log("Ouverture du rapport...")
-        page.goto(REPORT_URL, wait_until="networkidle", timeout=PAGE_TIMEOUT_MS)
-
-        apply_filters(page, params, log)
-        export_excel(browser, page, params["output"], log)
+        slices = params.get("slices") or [(params["start_fr"], params["end_fr"])]
+        if len(slices) == 1:
+            log("Ouverture du rapport...")
+            page.goto(REPORT_URL, wait_until="networkidle", timeout=PAGE_TIMEOUT_MS)
+            apply_filters(page, params, log)
+            export_excel(browser, page, params["output"], log)
+        else:
+            export_in_slices(browser, page, params, slices, log)
 
     run_transform(params, log)
+
+
+def export_in_slices(browser, page, params, slices, log):
+    """One report per slice (same users and filters), then the CSV files are
+    joined into params["output"]. The slice files are removed afterwards."""
+    from replicon_transform import combine_exports
+
+    log(f"Période découpée en {len(slices)} tranches")
+    output = params["output"]
+    base, ext = os.path.splitext(output)
+    parts = []
+    try:
+        for number, (start_fr, end_fr) in enumerate(slices, start=1):
+            log(f"Tranche {number}/{len(slices)} : {start_fr} -> {end_fr}")
+            page.goto(REPORT_URL, wait_until="networkidle", timeout=PAGE_TIMEOUT_MS)
+            slice_params = dict(params, start_fr=start_fr, end_fr=end_fr)
+            apply_filters(page, slice_params, log)
+            # The signed-in user found in the first slice is reused for the next ones
+            params["users"] = slice_params["users"]
+            if slice_params.get("signed_in_user"):
+                params["signed_in_user"] = slice_params["signed_in_user"]
+            part = f"{base}.tranche{number}{ext}"
+            export_excel(browser, page, part, log)
+            parts.append(part)
+        rows = combine_exports(parts, output)
+        log(f"{len(parts)} tranches réunies dans {output} ({rows} lignes)")
+    finally:
+        for part in parts:
+            try:
+                os.remove(part)
+            except OSError:
+                pass
 
 
 # ------------------------------------------------------------------
 # Parameters
 # ------------------------------------------------------------------
 
-def build_params(start, end, users, all_team, output, xlsx_output=""):
+def split_period(start, end, months):
+    """[(start, end), ...] slices of at most `months` calendar months.
+
+    Slices follow the calendar: 15 Jan - 31 Dec in 3-month slices gives
+    15 Jan - 31 Mar, 1 Apr - 30 Jun, 1 Jul - 30 Sep, 1 Oct - 31 Dec.
+    months <= 0: one slice, the whole period."""
+    if months <= 0 or start > end:
+        return [(start, end)]
+    slices, current = [], start
+    while current <= end:
+        year, month = current.year, current.month + months
+        year, month = year + (month - 1) // 12, (month - 1) % 12 + 1
+        slice_end = min(end, date(year, month, 1) - timedelta(days=1))
+        slices.append((current, slice_end))
+        current = slice_end + timedelta(days=1)
+    return slices
+
+
+def build_params(start, end, users, all_team, output, xlsx_output="", max_months=0):
     """Checks the panel values and returns the parameters for run_export."""
     if start > end:
         raise ValueError("La date de début doit précéder la date de fin")
@@ -686,6 +739,9 @@ def build_params(start, end, users, all_team, output, xlsx_output=""):
     return {
         "start_fr": date_to_fr(start),
         "end_fr": date_to_fr(end),
+        # Replicon truncates large reports: long periods are exported in slices
+        "slices": [(date_to_fr(a), date_to_fr(b))
+                   for a, b in split_period(start, end, int(max_months or 0))],
         "users": users,
         "all_team_members": bool(all_team),
         "output": os.path.abspath(output),
@@ -932,6 +988,40 @@ class NativeUi:
         self._on(month_btn, "Click", lambda s, e: self._set_current_month())
         add(month_btn, top=4).Anchor = WF.AnchorStyles.Left
 
+        # Replicon truncates large reports (a year of a whole team, say):
+        # longer periods are exported in slices, joined afterwards
+        slice_row = WF.FlowLayoutPanel()
+        slice_row.AutoSize = True
+        slice_row.WrapContents = False
+        slice_label = WF.Label()
+        slice_label.Text = "Découper par tranches de"
+        slice_label.Font = ui_font
+        slice_label.AutoSize = True
+        slice_label.Margin = WF.Padding(0, px(5), px(4), 0)
+        self.slice_months = WF.NumericUpDown()
+        self.slice_months.Font = ui_font
+        self.slice_months.Minimum = 0
+        self.slice_months.Maximum = 24
+        self.slice_months.Width = px(50)
+        slice_unit = WF.Label()
+        slice_unit.Text = "mois"
+        slice_unit.Font = ui_font
+        slice_unit.AutoSize = True
+        slice_unit.Margin = WF.Padding(px(4), px(5), 0, 0)
+        for control in (slice_label, self.slice_months, slice_unit):
+            slice_row.Controls.Add(control)
+        self._tooltip.SetToolTip(self.slice_months,
+                                 "Replicon tronque les rapports trop longs : une période plus "
+                                 "longue est exportée en plusieurs fois, puis réunie. 0 : jamais.")
+        add(slice_row, top=6).Anchor = WF.AnchorStyles.Left
+        slice_hint = WF.Label()
+        slice_hint.Text = "0 : pas de découpage. Pour les longues périodes ou toute l'équipe."
+        slice_hint.Font = ui_font
+        slice_hint.ForeColor = Color.Gray
+        slice_hint.AutoSize = True
+        slice_hint.MaximumSize = Size(px(self.PANEL_WIDTH - 30), 0)
+        add(slice_hint, top=0)
+
         label("Utilisateurs")
         # Checkbox list (multi-select): you and your direct reports from the
         # corporate directory, cached in settings.json. ↻ refreshes it.
@@ -1089,7 +1179,8 @@ class NativeUi:
         self.log_box.Font = mono_font
         add(self.log_box, top=6, fill=True)
 
-        self.inputs = [self.start_picker, self.end_picker, month_btn, self.user_list, self.team_btn,
+        self.inputs = [self.start_picker, self.end_picker, month_btn, self.slice_months,
+                       self.user_list, self.team_btn,
                        self.all_team, self.output_box, browse, self.xlsx_box, browse_xlsx,
                        self.run_btn, self.update_btn, self.config_btn] + open_buttons
         self.panel = panel
@@ -1183,6 +1274,11 @@ class NativeUi:
         if not team and not SITE_ERROR:
             self._refresh_team()  # first launch: fill the list once, in the background
         self.all_team.Checked = bool(data.get("all_team_members", False))
+        try:
+            from System import Decimal
+            self.slice_months.Value = Decimal(max(0, min(24, int(data.get("slice_months", 0)))))
+        except (TypeError, ValueError):
+            pass
         self.user_list.Enabled = not self.all_team.Checked
         if data.get("output"):
             self.output_box.Text = data["output"]
@@ -1205,6 +1301,11 @@ class NativeUi:
             pass
 
     # -- team (corporate directory) ---------------------------------
+
+    def _slice_months(self):
+        """NumericUpDown.Value is a .NET Decimal: convert it with .NET."""
+        from System import Decimal
+        return int(Decimal.ToInt32(self.slice_months.Value))
 
     def _checked_users(self):
         return [str(item) for item in self.user_list.CheckedItems]
@@ -1275,6 +1376,7 @@ class NativeUi:
             "users": self._checked_users(),
             "team": list(self.team),
             "all_team_members": bool(self.all_team.Checked),
+            "slice_months": self._slice_months(),
             "output": self.output_box.Text.strip(),
             "xlsx_output": self.xlsx_box.Text.strip(),
             "panel_width": round(self.panel.Width / self.scale),
@@ -1422,6 +1524,7 @@ class NativeUi:
                 self.all_team.Checked,
                 self.output_box.Text,
                 self.xlsx_box.Text,
+                self._slice_months(),
             )
         except ValueError as exc:
             self._show_result(str(exc), ok=False)

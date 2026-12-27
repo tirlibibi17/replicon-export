@@ -99,6 +99,11 @@ contain these columns: `Nom d'utilisateur`, `Date d'entrée`,
 - **Left panel**: start and end dates (**Mois en cours** sets the current
   month), user or **Toute l'équipe**, the CSV export file and the Excel file
   to build (leave it empty to skip the transformation).
+- **Découper par tranches de N mois**: Replicon truncates reports with too
+  many lines (a year of a whole team, say). With N > 0, a longer period is
+  exported in calendar-month slices (1 Jan - 31 Dec in 3 months: one report
+  per quarter), with the same users and filters, then the slices are joined
+  into the CSV file before the Excel transformation. 0: no slicing.
 - **Users**: a checkbox list of you and your direct reports, read from
   Active Directory (as the signed-in Windows user) on first launch and saved
   in `settings.json`. Tick one or more people; one person uses Replicon's

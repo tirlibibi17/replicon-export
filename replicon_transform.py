@@ -132,6 +132,39 @@ def read_export(csv_path):
         return [{k: (v or "").strip() for k, v in row.items() if k} for row in reader]
 
 
+def combine_exports(csv_paths, out_path):
+    """Joins Replicon exports of consecutive periods into one CSV.
+
+    Keeps the first file's encoding (with or without BOM), delimiter and
+    column order; a column missing from one file is left empty there.
+    Returns the number of data rows written."""
+    if not csv_paths:
+        raise ValueError("aucun export à réunir")
+    with open(csv_paths[0], "rb") as f:
+        bom = f.read(3) == b"\xef\xbb\xbf"
+    headers, delimiter, all_rows = [], ",", []
+    for index, path in enumerate(csv_paths):
+        with open(path, encoding="utf-8-sig", newline="") as f:
+            sample = f.read(4096)
+            f.seek(0)
+            sep = ";" if sample.count(";") > sample.count(",") else ","
+            reader = csv.DictReader(f, delimiter=sep)
+            names = [h.strip() for h in (reader.fieldnames or [])]
+            reader.fieldnames = names
+            if index == 0:
+                delimiter = sep
+            headers += [h for h in names if h and h not in headers]
+            all_rows += [row for row in reader]
+    tmp = out_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8-sig" if bom else "utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=headers, delimiter=delimiter,
+                                extrasaction="ignore", restval="")
+        writer.writeheader()
+        writer.writerows(all_rows)
+    os.replace(tmp, out_path)
+    return len(all_rows)
+
+
 # ------------------------------------------------------------------
 # Transformation
 # ------------------------------------------------------------------
