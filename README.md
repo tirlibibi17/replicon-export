@@ -125,6 +125,9 @@ contain these columns: `Nom d'utilisateur`, `Date d'entrée`,
   click **Ajouter**; typed names stay in the list (select one and press
   **Delete** to remove it). **Toute l'équipe** is different: no user filter,
   so everyone visible in Replicon who entered time, active or not.
+- **Arrêter l'export**: while an export runs, the export button stops it,
+  even in the middle of a wait (page, user list, download). The embedded
+  browser and the Replicon session stay as they are.
 - **Ouvrir le CSV / Ouvrir l'Excel**: open the exported files in their
   default program.
 - **Configurer…**: view or change the Replicon settings; **Copier le code**

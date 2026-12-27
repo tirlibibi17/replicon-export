@@ -25,6 +25,7 @@ No "playwright install" is needed: Playwright does not launch a browser here.
 
 import os
 import sys
+import signal
 import threading
 import time
 import traceback
@@ -246,7 +247,7 @@ def file_type_icon(extension):
 # Glyphs of Windows' icon font (Segoe Fluent Icons on Windows 11, Segoe MDL2
 # Assets on Windows 10): the icons of the Settings app
 GLYPH_DOWNLOAD, GLYPH_SETTINGS, GLYPH_SYNC, GLYPH_COPY = 0xE896, 0xE713, 0xE895, 0xE8C8
-GLYPH_ADD = 0xE710
+GLYPH_ADD, GLYPH_STOP = 0xE710, 0xE71A
 
 
 def glyph_icon(code, size, color):
@@ -734,6 +735,7 @@ def export_excel(browser, page, output_path, log):
             if elapsed > DOWNLOAD_TOTAL_TIMEOUT_S:
                 raise TimeoutError("Le téléchargement n'est pas terminé")
 
+            check_stop()
             # Must stay inside a Playwright call so its events are dispatched
             page.wait_for_timeout(500)
     finally:
@@ -742,6 +744,41 @@ def export_excel(browser, page, output_path, log):
     os.replace(tmp_path, output_path)
     size_kb = os.path.getsize(output_path) / 1024
     log(f"Fichier enregistré : {output_path} ({size_kb:.0f} Ko)")
+
+
+class ExportStopped(Exception):
+    """The user clicked "Arrêter l'export"."""
+
+
+STOP = threading.Event()        # set by request_stop(), cleared when an export starts
+_driver_pids = []               # Playwright's driver (Node.js) of the running export
+
+
+def check_stop():
+    if STOP.is_set():
+        raise ExportStopped()
+
+
+def request_stop():
+    """Stops the running export, even while it waits inside Playwright (for a
+    page, the user list or a download): shutting down Playwright's driver
+    ends every wait at once. The embedded browser and the Replicon session
+    are not affected; the next export starts a new driver."""
+    STOP.set()
+    TRACKER.disarm()
+    for pid in list(_driver_pids):
+        try:
+            os.kill(pid, signal.SIGTERM)    # TerminateProcess on Windows
+        except OSError:
+            pass
+
+
+def _driver_pid(pw):
+    """Process id of Playwright's driver (internal attributes; None if they change)."""
+    try:
+        return pw._impl_obj._connection._transport._proc.pid
+    except Exception:
+        return None
 
 
 def run_export(params, log):
@@ -753,28 +790,40 @@ def run_export(params, log):
             "Mettez pywebview à jour (pip install -U pywebview)."
         )
 
+    check_stop()
     with sync_playwright() as pw:
-        # Do not call browser.close(): it could close the embedded browser.
-        # Leaving the "with" block only disconnects Playwright.
-        browser = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{DEBUG_PORT}")
-        page = find_replicon_page(browser)
-
-        log("Connexion à Replicon (identifiez-vous dans la fenêtre si demandé)...")
-        if SITE_ERROR:
-            raise RuntimeError(f"Configuration : {SITE_ERROR}")
-        page.goto(SSO_URL)
-        page.wait_for_url(HOME_PATTERN, timeout=LOGIN_TIMEOUT_MS)
-
-        slices = params.get("slices") or [(params["start_fr"], params["end_fr"])]
-        if len(slices) == 1:
-            log("Ouverture du rapport...")
-            page.goto(REPORT_URL, wait_until="networkidle", timeout=PAGE_TIMEOUT_MS)
-            apply_filters(page, params, log)
-            export_excel(browser, page, params["output"], log)
-        else:
-            export_in_slices(browser, page, params, slices, log)
-
+        pid = _driver_pid(pw)
+        if pid:
+            _driver_pids.append(pid)
+        try:
+            _run_in_replicon(pw, params, log)
+        finally:
+            if pid in _driver_pids:
+                _driver_pids.remove(pid)
+    check_stop()
     run_transform(params, log)
+
+
+def _run_in_replicon(pw, params, log):
+    # Do not call browser.close(): it could close the embedded browser.
+    # Leaving the "with" block only disconnects Playwright.
+    browser = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{DEBUG_PORT}")
+    page = find_replicon_page(browser)
+
+    log("Connexion à Replicon (identifiez-vous dans la fenêtre si demandé)...")
+    if SITE_ERROR:
+        raise RuntimeError(f"Configuration : {SITE_ERROR}")
+    page.goto(SSO_URL)
+    page.wait_for_url(HOME_PATTERN, timeout=LOGIN_TIMEOUT_MS)
+
+    slices = params.get("slices") or [(params["start_fr"], params["end_fr"])]
+    if len(slices) == 1:
+        log("Ouverture du rapport...")
+        page.goto(REPORT_URL, wait_until="networkidle", timeout=PAGE_TIMEOUT_MS)
+        apply_filters(page, params, log)
+        export_excel(browser, page, params["output"], log)
+    else:
+        export_in_slices(browser, page, params, slices, log)
 
 
 def keeps_user_filter(page, params):
@@ -803,6 +852,7 @@ def export_in_slices(browser, page, params, slices, log):
     parts = []
     try:
         for number, (start_fr, end_fr) in enumerate(slices, start=1):
+            check_stop()
             log(f"Tranche {number}/{len(slices)} : {start_fr} -> {end_fr}")
             slice_params = dict(params, start_fr=start_fr, end_fr=end_fr)
             reuse = number > 1
@@ -1376,7 +1426,7 @@ class NativeUi:
                        self.user_list, self.team_btn, self.check_all,
                        self.add_user_box, self.add_user_btn,
                        self.all_team, self.output_box, browse, self.xlsx_box, browse_xlsx,
-                       self.run_btn, self.update_btn, self.config_btn] + open_buttons
+                       self.update_btn, self.config_btn] + open_buttons
         self.panel = panel
         self.scale = scale
 
@@ -1773,6 +1823,7 @@ class NativeUi:
 
     def _start_export(self):
         if self.busy:
+            self._stop_export()
             return
 
         def to_date(value):
@@ -1796,10 +1847,19 @@ class NativeUi:
         self._hook_download_panel()
         self.busy = True
         self.result_label.Text = ""
-        self.run_btn.Text = "Export en cours…"
         for control in self.inputs:
             control.Enabled = False
+        self.run_btn.Text = "Arrêter l'export"
+        self._icon(self.run_btn, GLYPH_STOP, int(18 * self.scale), self.Color.FromArgb(192, 57, 43))
+        STOP.clear()
         threading.Thread(target=self._worker, args=(params,), daemon=True).start()
+
+    def _stop_export(self):
+        if STOP.is_set():
+            return
+        self.log("Arrêt demandé...")
+        self.run_btn.Enabled = False         # until the export has really stopped
+        threading.Thread(target=request_stop, daemon=True).start()
 
     def _worker(self, params):
         ok = False
@@ -1807,8 +1867,12 @@ class NativeUi:
             run_export(params, self.log)
             ok = True
         except Exception as exc:
-            self.log(f"ERREUR : {exc}")
-            traceback.print_exc()
+            if STOP.is_set():
+                self.log("Export arrêté")
+                ok = None
+            else:
+                self.log(f"ERREUR : {exc}")
+                traceback.print_exc()
         user = params.get("signed_in_user")
         if user:
             self.post(lambda: self._remember_user(user))
@@ -2196,6 +2260,11 @@ class NativeUi:
         button.TextImageRelation = WF.TextImageRelation.ImageBeforeText
         if button.AutoSize:
             return
+        centres = self.__dict__.setdefault("_centre_fns", {})
+        key = button.GetHashCode()
+        if key in centres:                   # image swapped (export / stop)
+            centres[key]()
+            return
         button.ImageAlign = ContentAlignment.MiddleLeft
         button.TextAlign = ContentAlignment.MiddleLeft
         gap = int(4 * self.scale)       # between the icon and the text
@@ -2214,6 +2283,7 @@ class NativeUi:
 
         for event in ("SizeChanged", "FontChanged", "TextChanged"):
             self._on(button, event, centre)
+        centres[key] = centre
         centre()
 
     def _hook_download_panel(self):
@@ -2250,10 +2320,15 @@ class NativeUi:
         self.busy = False
         self.step = ""
         self.run_btn.Text = "Lancer l'export"
+        self.run_btn.Enabled = True
+        self._icon(self.run_btn, GLYPH_DOWNLOAD, int(18 * self.scale), self.Color.FromArgb(0, 95, 184))
         for control in self.inputs:
             control.Enabled = True
         self._update_users_enabled()
-        self._show_result("Export terminé" if ok else "Échec, voir le journal", ok)
+        if ok is None:
+            self._show_result("Export arrêté", ok=False)
+        else:
+            self._show_result("Export terminé" if ok else "Échec, voir le journal", ok)
         self._refresh_status()
 
 
