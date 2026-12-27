@@ -1066,6 +1066,7 @@ class NativeUi:
             scale = form.DeviceDpi / 96.0
         except Exception:
             scale = 1.0
+        self.scale = scale     # needed by _set_image while the panel is built
 
         def px(value):
             return int(value * scale)
