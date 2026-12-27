@@ -1322,13 +1322,10 @@ class NativeUi:
                 ("Ouvrir l'Excel", self.xlsx_box, ".xlsx"))):
             button = WF.Button()
             button.Text = text
+            button.Font = ui_font
             icon = file_type_icon(extension)
             if icon is not None:
-                button.Image = icon
-                button.TextImageRelation = WF.TextImageRelation.ImageBeforeText
-                button.ImageAlign = ContentAlignment.MiddleCenter
-                button.TextAlign = ContentAlignment.MiddleCenter
-            button.Font = ui_font
+                self._set_image(button, icon)
             button.Height = px(30)
             button.Dock = WF.DockStyle.Fill
             button.Margin = WF.Padding(0, 0, px(2) if column == 0 else 0, 0)
@@ -2176,16 +2173,48 @@ class NativeUi:
         return choice[0] if result == WF.DialogResult.Abort else "later"
 
     def _icon(self, button, glyph, size, color=None):
-        """Icon before the button's text, both centred; nothing if the icon
-        font is missing."""
-        from System.Drawing import ContentAlignment, SystemColors
+        """Icon from Windows' icon font before the button's text; nothing if
+        the font is missing."""
+        from System.Drawing import SystemColors
         image = glyph_icon(glyph, size, color if color is not None else SystemColors.ControlText)
-        if image is None:
-            return
+        if image is not None:
+            self._set_image(button, image)
+
+    def _set_image(self, button, image):
+        """Icon before the text, the pair centred as one block.
+
+        With both alignments on MiddleCenter, WinForms centres the icon and
+        the text each on its own, so the pair drifts sideways depending on
+        the text's length. Both are aligned left instead, and a left padding
+        that centres the measured block is recomputed whenever the button
+        changes size or font. Buttons that size themselves to their content
+        (AutoSize) need no padding."""
+        WF = self.WF
+        from System.Drawing import ContentAlignment, Size
+
         button.Image = image
-        button.TextImageRelation = self.WF.TextImageRelation.ImageBeforeText
-        button.ImageAlign = ContentAlignment.MiddleCenter
-        button.TextAlign = ContentAlignment.MiddleCenter
+        button.TextImageRelation = WF.TextImageRelation.ImageBeforeText
+        if button.AutoSize:
+            return
+        button.ImageAlign = ContentAlignment.MiddleLeft
+        button.TextAlign = ContentAlignment.MiddleLeft
+        gap = int(4 * self.scale)       # between the icon and the text
+
+        def centre(*_):
+            try:
+                text = WF.TextRenderer.MeasureText(button.Text, button.Font, Size(10000, 1000),
+                                                   WF.TextFormatFlags.NoPadding)
+                block = button.Image.Width + gap + text.Width
+                border = int(3 * self.scale)        # the button's own frame
+                left = max(0, (button.ClientSize.Width - block) // 2 - border)
+                if button.Padding.Left != left:
+                    button.Padding = WF.Padding(left, 0, 0, 0)
+            except Exception:
+                traceback.print_exc()
+
+        for event in ("SizeChanged", "FontChanged", "TextChanged"):
+            self._on(button, event, centre)
+        centre()
 
     def _hook_download_panel(self):
         """While an export runs, closes Edge's download panel as soon as it
