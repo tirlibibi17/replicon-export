@@ -832,8 +832,17 @@ class NativeUi:
         def build():
             try:
                 self._build(form)
-            except Exception:
+            except Exception as exc:
                 traceback.print_exc()
+                # Without this, the window would just lack its panel, silently
+                try:
+                    import ctypes
+                    ctypes.windll.user32.MessageBoxW(
+                        None, f"Le panneau de gauche n'a pas pu être construit :\n{exc!r}\n\n"
+                              f"Détails dans le journal (replicon.log ou la console).",
+                        APP_NAME, 0x10)
+                except Exception:
+                    pass
 
         if form.InvokeRequired:
             form.BeginInvoke(Action(build))
@@ -1031,8 +1040,11 @@ class NativeUi:
         slice_label.Margin = WF.Padding(0, px(5), px(4), 0)
         self.slice_months = WF.NumericUpDown()
         self.slice_months.Font = ui_font
-        self.slice_months.Minimum = 0
-        self.slice_months.Maximum = 24
+        # Minimum, Maximum and Value are .NET Decimals: pythonnet does not
+        # convert Python ints to them, so build them explicitly
+        from System import Decimal
+        self.slice_months.Minimum = Decimal(0)
+        self.slice_months.Maximum = Decimal(24)
         self.slice_months.Width = px(50)
         slice_unit = WF.Label()
         slice_unit.Text = "mois"
