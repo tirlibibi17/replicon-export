@@ -32,7 +32,9 @@ first install (*More info* > *Run anyway*).
 
 The installed version checks for a new release once a day, and **Mises à
 jour** checks at once (it shows the running version). When a new version
-is out, the app offers to install it, to show what's new, or to wait.
+is out, a dialog offers to install it (**Installer et redémarrer**) or to
+wait; **Afficher les nouveautés** shows the release notes in the dialog, and
+a link opens the release on GitHub.
 The button's tooltip shows the running version (also in the window title).
 Installing downloads the installer, checks it against the `SHA256SUMS.txt`
 file published with the release, installs it with your previous choices and

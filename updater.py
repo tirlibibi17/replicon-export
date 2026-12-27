@@ -97,9 +97,33 @@ def parse_version(text):
     return tuple(int(n) for n in match.groups()) if match else None
 
 
+def markdown_to_text(markdown):
+    """Release notes in Markdown -> readable plain text for a text box."""
+    lines = []
+    for line in markdown.replace("\r\n", "\n").split("\n"):
+        if re.match(r"^\s*<!--.*-->\s*$", line):
+            continue                                   # hidden markers
+        line = re.sub(r"\s\([0-9a-f]{7,40}\)$", "", line.rstrip())   # commit ids
+        line = re.sub(r"\*\*(.+?)\*\*", r"\1", line)                # bold
+        line = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r"\1 (\2)", line)  # links
+        heading = re.match(r"^(#{1,6})\s+(.*)$", line)
+        if heading:
+            if lines and lines[-1]:
+                lines.append("")
+            lines.append(heading.group(2).upper() if len(heading.group(1)) <= 2
+                         else heading.group(2))
+            continue
+        bullet = re.match(r"^(\s*)[-*]\s+(.*)$", line)
+        if bullet:
+            line = ("    – " if bullet.group(1) else "• ") + bullet.group(2)
+        lines.append(line)
+    text = "\n".join(lines).strip()
+    return re.sub(r"\n{3,}", "\n\n", text)
+
+
 class Updater:
     def __init__(self, app_name, repo, current_version, installer_name,
-                 state_path, quit_app, log=None, lang="en"):
+                 state_path, quit_app, log=None, lang="en", ask=None):
         """
         installer_name: release file name, with {version} for the number,
                         e.g. "DeskClock-Setup-{version}.exe"
@@ -108,6 +132,11 @@ class Updater:
                         closes the app (the installer replaces it)
         log:            optional callable(str)
         lang:           "en" or "fr" for the messages
+        ask:            optional callable(latest_version, fetch_notes) -> "install",
+                        "page" or "later", called from the updater's thread, to
+                        offer the update in the app's own dialog; fetch_notes()
+                        returns the release notes as plain text (may raise).
+                        Default: a Windows message box (Yes / No / Cancel).
         """
         self.app_name = app_name
         self.repo = repo
@@ -117,6 +146,7 @@ class Updater:
         self.quit_app = quit_app
         self.log = log or (lambda message: None)
         self.texts = MESSAGES.get(lang, MESSAGES["en"])
+        self.ask = ask
         self._busy = threading.Lock()
 
     # ----- public ---------------------------------------------------------
@@ -175,8 +205,12 @@ class Updater:
                     self._message(self._t("up_to_date"), MB_ICONINFORMATION)
                 return
 
-            answer = self._message(self._t("available", latest=number),
-                                   MB_YESNOCANCEL | MB_ICONQUESTION)
+            if self.ask:
+                choice = self.ask(number, lambda: self.release_notes(tag))
+                answer = {"install": IDYES, "page": IDNO}.get(choice, 0)
+            else:
+                answer = self._message(self._t("available", latest=number),
+                                       MB_YESNOCANCEL | MB_ICONQUESTION)
             if answer == IDNO:
                 webbrowser.open(self.release_page(tag))
             elif answer == IDYES:
@@ -187,6 +221,19 @@ class Updater:
                     webbrowser.open(self.release_page(tag))
         finally:
             self._busy.release()
+
+    def release_notes(self, tag):
+        """Release notes of `tag` as plain text (GitHub API, one request).
+
+        Called only when the user asks for them, so the daily check stays
+        clear of the API's limit of 60 anonymous requests per hour."""
+        request = urllib.request.Request(
+            f"https://api.github.com/repos/{self.repo}/releases/tags/{urllib.parse.quote(tag)}",
+            headers={"User-Agent": f"{self.app_name}/{self.current}",
+                     "Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(request, timeout=TIMEOUT_S) as response:
+            body = json.loads(response.read().decode("utf-8")).get("body") or ""
+        return markdown_to_text(body)
 
     def _latest_tag(self):
         """Tag of the latest release, from the redirect of /releases/latest."""

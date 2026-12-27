@@ -1390,7 +1390,7 @@ class NativeUi:
             APP_NAME, GITHUB_REPO, __version__, INSTALLER_NAME,
             os.path.join(data_dir(), "update.json"),
             quit_app=lambda: self.window.destroy(),   # safe from the updater's thread
-            log=print, lang="fr")
+            log=print, lang="fr", ask=self._ask_update)
         self.updater.start_daily_check()
         self._on(form, "FormClosing", lambda s, e: self._save_settings())
 
@@ -1920,6 +1920,146 @@ class NativeUi:
             self._show_result(f"Fichier refusé : {exc}", ok=False)
             return
         self._apply_configuration(data, os.path.basename(dialog.FileName))
+
+    # -- update offer -------------------------------------------------
+
+    def _ask_update(self, latest, fetch_notes):
+        """Called from the updater's thread: shows the dialog on the window's
+        thread and waits for the answer ("install", "page" or "later")."""
+        answer, done = ["later"], threading.Event()
+
+        def show():
+            try:
+                answer[0] = self._update_dialog(latest, fetch_notes)
+            finally:
+                done.set()
+
+        self.post(show)
+        done.wait()
+        return answer[0]
+
+    def _update_dialog(self, latest, fetch_notes):
+        WF = self.WF
+        from System.Drawing import Color, Size
+
+        width = int(460 * self.scale)
+        dialog = WF.Form()
+        dialog.Text = "Mise à jour disponible"
+        dialog.FormBorderStyle = WF.FormBorderStyle.FixedDialog
+        dialog.MaximizeBox = dialog.MinimizeBox = False
+        dialog.ShowInTaskbar = False
+        dialog.StartPosition = WF.FormStartPosition.CenterParent
+        dialog.AutoSize = True
+        dialog.AutoSizeMode = WF.AutoSizeMode.GrowAndShrink
+        dialog.Padding = WF.Padding(int(12 * self.scale))
+        dialog.Font = self.result_label.Font
+        try:
+            dialog.Icon = load_icon()
+        except Exception:
+            pass
+
+        layout = WF.TableLayoutPanel()
+        layout.AutoSize = True
+        layout.ColumnCount = 1
+        dialog.Controls.Add(layout)
+
+        def add(control, top=0):
+            control.Margin = WF.Padding(0, int(top * self.scale), 0, int(2 * self.scale))
+            layout.RowCount += 1
+            layout.Controls.Add(control, 0, layout.RowCount - 1)
+            return control
+
+        title = WF.Label()
+        title.Text = f"{APP_NAME} {latest} est disponible."
+        title.Font = self.run_btn.Font
+        title.AutoSize = True
+        add(title)
+        detail = WF.Label()
+        detail.Text = (f"Vous avez la version {__version__}. L'installation télécharge la "
+                       f"nouvelle version, l'installe et redémarre l'application.")
+        detail.AutoSize = True
+        detail.MaximumSize = Size(width, 0)
+        add(detail, top=4)
+
+        notes_box = WF.TextBox()
+        notes_box.Multiline = True
+        notes_box.ReadOnly = True
+        notes_box.ScrollBars = WF.ScrollBars.Vertical
+        notes_box.Font = self.log_box.Font
+        notes_box.Size = Size(width, int(240 * self.scale))
+        notes_box.Visible = False
+        add(notes_box, top=8)
+
+        page_link = WF.LinkLabel()
+        page_link.Text = "Ouvrir la version sur GitHub"
+        page_link.AutoSize = True
+        add(page_link, top=4)
+
+        buttons = WF.FlowLayoutPanel()
+        buttons.AutoSize = True
+        buttons.FlowDirection = WF.FlowDirection.RightToLeft
+        buttons.Anchor = WF.AnchorStyles.Right
+        later = WF.Button()
+        later.Text = "Plus tard"
+        later.DialogResult = WF.DialogResult.Cancel
+        install = WF.Button()
+        install.Text = "Installer et redémarrer"
+        install.DialogResult = WF.DialogResult.OK
+        self._icon(install, GLYPH_DOWNLOAD, int(16 * self.scale), Color.FromArgb(0, 95, 184))
+        notes_btn = WF.Button()
+        notes_btn.Text = "Afficher les nouveautés"
+        for button in (later, install, notes_btn):
+            button.AutoSize = True
+            buttons.Controls.Add(button)
+        notes_btn.Margin = WF.Padding(0, notes_btn.Margin.Top, int(24 * self.scale),
+                                      notes_btn.Margin.Bottom)
+        add(buttons, top=8)
+        dialog.AcceptButton, dialog.CancelButton = install, later
+
+        choice = ["later"]
+        loaded = [False]
+
+        def show_notes(_sender, _args):
+            if notes_box.Visible:                  # second click: hide them again
+                notes_box.Visible = False
+                notes_btn.Text = "Afficher les nouveautés"
+                return
+            notes_box.Visible = True
+            notes_btn.Text = "Masquer les nouveautés"
+            if loaded[0]:
+                return
+            loaded[0] = True
+            notes_box.Text = "Chargement des nouveautés…"
+
+            def fetch():
+                try:
+                    text = fetch_notes() or "(pas de notes pour cette version)"
+                except Exception as exc:
+                    loaded[0] = False              # allow another try
+                    text = (f"Impossible de récupérer les nouveautés ({exc}).\r\n"
+                            f"Utilisez « Ouvrir la version sur GitHub ».")
+                text = text.replace("\r\n", "\n").replace("\n", "\r\n")
+
+                def update():
+                    if not dialog.IsDisposed:
+                        notes_box.Text = text
+                        notes_box.SelectionStart = 0
+                self.post(update)
+
+            threading.Thread(target=fetch, daemon=True).start()
+
+        def open_page(_sender, _args):
+            choice[0] = "page"
+            dialog.DialogResult = WF.DialogResult.Abort   # closes the dialog
+
+        self._on(notes_btn, "Click", show_notes)
+        self._on(page_link, "LinkClicked", open_page)
+
+        result = dialog.ShowDialog(self.form)
+        dialog.Dispose()
+        if result == WF.DialogResult.OK:
+            return "install"
+        return choice[0] if result == WF.DialogResult.Abort else "later"
 
     def _icon(self, button, glyph, size, color=None):
         """Icon before the button's text, both centred; nothing if the icon
