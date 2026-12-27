@@ -2770,7 +2770,10 @@ def self_test(report_path):
     def playwright_driver():
         # Starts Playwright's bundled driver (no browser is needed)
         with sync_playwright() as pw:
-            return f"chromium API {'ok' if pw.chromium else 'missing'}"
+            # "Arrêter l'export" shuts this process down to end a stuck wait
+            pid = _driver_pid(pw)
+            assert pid, "driver process not found (Playwright internals changed?)"
+            return f"chromium API {'ok' if pw.chromium else 'missing'}, driver pid {pid}"
 
     def webview2_backend():
         from webview.platforms import edgechromium
