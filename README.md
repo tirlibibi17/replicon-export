@@ -119,6 +119,12 @@ contain these columns: `Nom d'utilisateur`, `Date d'entrée`,
   quick user search, several use "Sélectionner des utilisateurs
   spécifiques". With nobody ticked, the export is for the person signed in
   to Replicon. **↻** refreshes the list; it needs the company network or VPN.
+  **Tout cocher** ticks or unticks every name in the list. The list holds
+  your active team only: for anyone else (a former team member, another
+  team), type the name as Replicon shows it, `LASTNAME, Firstname`, and
+  click **Ajouter**; typed names stay in the list (select one and press
+  **Delete** to remove it). **Toute l'équipe** is different: no user filter,
+  so everyone visible in Replicon who entered time, active or not.
 - **Ouvrir le CSV / Ouvrir l'Excel**: open the exported files in their
   default program.
 - **Configurer…**: view or change the Replicon settings; **Copier le code**

@@ -246,6 +246,7 @@ def file_type_icon(extension):
 # Glyphs of Windows' icon font (Segoe Fluent Icons on Windows 11, Segoe MDL2
 # Assets on Windows 10): the icons of the Settings app
 GLYPH_DOWNLOAD, GLYPH_SETTINGS, GLYPH_SYNC, GLYPH_COPY = 0xE896, 0xE713, 0xE895, 0xE8C8
+GLYPH_ADD = 0xE710
 
 
 def glyph_icon(code, size, color):
@@ -1200,21 +1201,67 @@ class NativeUi:
         user_row.Controls.Add(self.user_list, 0, 0)
         user_row.Controls.Add(self.team_btn, 1, 0)
         add(user_row)
+        # Delete removes a name typed by hand (not a name from the directory)
+        self._on(self.user_list, "KeyDown", self._user_list_key)
+        # ItemCheck fires before the tick changes: recompute "Tout cocher" after it
+        self._on(self.user_list, "ItemCheck", lambda s, e: self.post(self._update_check_all))
+
+        # Tick or untick every name in the list (the active team, plus names
+        # typed by hand); shows a partial state when only some are ticked
+        self.check_all = WF.CheckBox()
+        self.check_all.Text = "Tout cocher"
+        self.check_all.Font = ui_font
+        self.check_all.AutoSize = True
+        self.check_all.AutoCheck = False      # the click handler decides
+        self._on(self.check_all, "Click", lambda s, e: self._toggle_all())
+        add(self.check_all, top=2)
+
+        # A name typed by hand, for someone who is not in the list (former team
+        # member, another team...), kept between sessions
+        add_row = WF.TableLayoutPanel()
+        add_row.ColumnCount = 2
+        add_row.RowCount = 1
+        add_row.AutoSize = True
+        add_row.ColumnStyles.Add(WF.ColumnStyle(WF.SizeType.Percent, 100.0))
+        add_row.ColumnStyles.Add(WF.ColumnStyle(WF.SizeType.AutoSize))
+        self.add_user_box = WF.TextBox()
+        self.add_user_box.Font = ui_font
+        self.add_user_box.Anchor = WF.AnchorStyles.Left | WF.AnchorStyles.Right
+        self.add_user_box.Margin = WF.Padding(0, px(1), px(4), 0)
+        self._tooltip.SetToolTip(self.add_user_box,
+                                 "Nom tel qu'il apparaît dans Replicon : NOM, Prénom")
+        self._on(self.add_user_box, "KeyDown", self._add_user_key)
+        self.add_user_btn = WF.Button()
+        self.add_user_btn.Text = "Ajouter"
+        self.add_user_btn.Font = ui_font
+        self.add_user_btn.AutoSize = True
+        self.add_user_btn.Margin = WF.Padding(0)
+        self._icon(self.add_user_btn, GLYPH_ADD, px(14))
+        self._on(self.add_user_btn, "Click", lambda s, e: self._add_typed_user())
+        add_row.Controls.Add(self.add_user_box, 0, 0)
+        add_row.Controls.Add(self.add_user_btn, 1, 0)
+        add(add_row, top=2)
         users_hint = WF.Label()
-        users_hint.Text = "Aucune case cochée : l'utilisateur connecté à Replicon."
+        users_hint.Text = ("Autre personne : NOM, Prénom puis Ajouter (Suppr pour la retirer). "
+                           "Aucune case cochée : l'utilisateur connecté à Replicon.")
         users_hint.Font = ui_font
         users_hint.ForeColor = Color.Gray
         users_hint.AutoSize = True
+        users_hint.MaximumSize = Size(px(self.PANEL_WIDTH - 30), 0)
         add(users_hint, top=0)
         self.team = []
+        self.extra_users = []     # names typed by hand
         self._set_team([DEFAULT_USER] if DEFAULT_USER else [],
                        checked=[DEFAULT_USER] if DEFAULT_USER else [])
         self.all_team = WF.CheckBox()
         self.all_team.Text = "Toute l'équipe"
         self.all_team.Font = ui_font
         self.all_team.AutoSize = True
-        self._on(self.all_team, "CheckedChanged",
-                 lambda s, e: setattr(self.user_list, "Enabled", not self.all_team.Checked))
+        self._tooltip.SetToolTip(
+            self.all_team,
+            "Tous les utilisateurs Replicon visibles qui ont saisi du temps, actifs ou non "
+            "(la liste ci-dessus ne contient que les actifs, plus les noms ajoutés)")
+        self._on(self.all_team, "CheckedChanged", lambda s, e: self._update_users_enabled())
         add(self.all_team, top=2)
 
         def file_row(default_name, file_filter):
@@ -1329,7 +1376,8 @@ class NativeUi:
         add(self.log_box, top=6, fill=True)
 
         self.inputs = [self.start_picker, self.end_picker, month_btn, self.slice_months,
-                       self.user_list, self.team_btn,
+                       self.user_list, self.team_btn, self.check_all,
+                       self.add_user_box, self.add_user_btn,
                        self.all_team, self.output_box, browse, self.xlsx_box, browse_xlsx,
                        self.run_btn, self.update_btn, self.config_btn] + open_buttons
         self.panel = panel
@@ -1419,6 +1467,7 @@ class NativeUi:
         if checked is None:
             checked = [data["user"]] if data.get("user") else [u for u in [DEFAULT_USER] if u]
         team = data.get("team") or []
+        self.extra_users = [n for n in (data.get("extra_users") or []) if isinstance(n, str) and n]
         self._set_team(team or [u for u in [DEFAULT_USER] if u], checked=checked)
         if not team and not SITE_ERROR:
             self._refresh_team()  # first launch: fill the list once, in the background
@@ -1428,7 +1477,7 @@ class NativeUi:
             self.slice_months.Value = Decimal(max(0, min(24, int(data.get("slice_months", 0)))))
         except (TypeError, ValueError):
             pass
-        self.user_list.Enabled = not self.all_team.Checked
+        self._update_users_enabled()
         if data.get("output"):
             self.output_box.Text = data["output"]
         if "xlsx_output" in data:  # an empty value means "no transformation"
@@ -1460,14 +1509,78 @@ class NativeUi:
         return [str(item) for item in self.user_list.CheckedItems]
 
     def _set_team(self, names, checked=None):
-        """Fills the checkbox list. Keeps the current ticks unless `checked`
-        is given; a ticked name missing from the team stays in the list."""
+        """Fills the checkbox list: the team, then the names typed by hand,
+        then any other ticked name. Keeps the current ticks unless `checked`
+        is given."""
         self.team = [n for n in names if n]
         ticked = list(checked) if checked is not None else self._checked_users()
-        entries = self.team + [n for n in ticked if n not in self.team]
+        entries = []
+        for name in self.team + self.extra_users + ticked:
+            if name and name not in entries:
+                entries.append(name)
         self.user_list.Items.Clear()
         for name in entries:
             self.user_list.Items.Add(name, name in ticked)
+        self._update_check_all()
+
+    def _update_users_enabled(self):
+        enabled = not self.all_team.Checked
+        for control in (self.user_list, self.check_all, self.add_user_box, self.add_user_btn):
+            control.Enabled = enabled
+
+    def _update_check_all(self):
+        total = self.user_list.Items.Count
+        ticked = self.user_list.CheckedItems.Count
+        CheckState = self.WF.CheckState
+        self.check_all.CheckState = (CheckState.Unchecked if ticked == 0 else
+                                     CheckState.Checked if ticked == total else
+                                     CheckState.Indeterminate)
+
+    def _toggle_all(self):
+        tick = self.user_list.CheckedItems.Count < self.user_list.Items.Count
+        for index in range(self.user_list.Items.Count):
+            self.user_list.SetItemChecked(index, tick)
+        self._update_check_all()
+
+    @staticmethod
+    def _normalize_user(text):
+        """'doe,  jane' -> 'DOE, Jane'-style Replicon name ('LASTNAME, Firstname');
+        None when there is no comma."""
+        text = re.sub(r"\s+", " ", text or "").strip()
+        if "," not in text:
+            return None
+        last, first = (part.strip() for part in text.split(",", 1))
+        if not last or not first:
+            return None
+        return f"{last.upper()}, {first}"
+
+    def _add_typed_user(self):
+        name = self._normalize_user(self.add_user_box.Text)
+        if not name:
+            self._show_result("Nom attendu au format Replicon : NOM, Prénom", ok=False)
+            return
+        if name not in self.team and name not in self.extra_users:
+            self.extra_users.append(name)
+        self._set_team(self.team, checked=self._checked_users() + [name])
+        self.add_user_box.Text = ""
+        self._save_settings()
+
+    def _add_user_key(self, _sender, args):
+        if args.KeyCode == self.WF.Keys.Enter:
+            args.SuppressKeyPress = True
+            self._add_typed_user()
+
+    def _user_list_key(self, _sender, args):
+        if args.KeyCode != self.WF.Keys.Delete:
+            return
+        item = self.user_list.SelectedItem
+        name = str(item) if item is not None else ""
+        if name in self.extra_users:
+            self.extra_users.remove(name)
+            self._set_team(self.team, checked=[n for n in self._checked_users() if n != name])
+            self._save_settings()
+        elif name:
+            self._show_result("Seuls les noms ajoutés à la main peuvent être retirés", ok=False)
 
     def _open_file(self, path):
         path = (path or "").strip()
@@ -1526,6 +1639,7 @@ class NativeUi:
             "end": iso(self.end_picker.Value),
             "users": self._checked_users(),
             "team": list(self.team),
+            "extra_users": list(self.extra_users),
             "all_team_members": bool(self.all_team.Checked),
             "slice_months": self._slice_months(),
             "output": self.output_box.Text.strip(),
@@ -2109,7 +2223,7 @@ class NativeUi:
         self.run_btn.Text = "Lancer l'export"
         for control in self.inputs:
             control.Enabled = True
-        self.user_list.Enabled = not self.all_team.Checked
+        self._update_users_enabled()
         self._show_result("Export terminé" if ok else "Échec, voir le journal", ok)
         self._refresh_status()
 
