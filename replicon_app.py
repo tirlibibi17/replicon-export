@@ -286,39 +286,91 @@ def _ldap_escape(value):
     return value
 
 
+def directory_servers():
+    """Directory servers to try, in order (None: the domain Windows reports).
+
+    The PC may be joined to Microsoft Entra rather than to the Windows domain:
+    Windows then knows no domain ("Le domaine spécifié n'existe pas"), although
+    the directory is reachable over the company network or VPN. So, unless
+    site.json names the server: the Windows domain (USERDNSDOMAIN) if any,
+    then corp.<domain> and <domain> from the Windows sign-in address
+    (jane.doe@example.com: corp.example.com, example.com), then the PC's own
+    domain."""
+    if AD_SERVER:
+        return [AD_SERVER]
+    servers = []
+    domain = os.environ.get("USERDNSDOMAIN", "").strip().lower()
+    if domain:
+        servers.append(domain)
+    upn = replicon_site._windows_upn()
+    if "@" in upn:
+        mail_domain = upn.split("@", 1)[1].strip().lower()
+        servers += [f"corp.{mail_domain}", mail_domain]
+    servers.append(None)
+    unique = []
+    for server in servers:
+        if server not in unique:
+            unique.append(server)
+    return unique
+
+
+_directory_server_found = []   # the server that answered, reused for the session
+
+
 def fetch_team_from_directory(account=None):
     """Returns (your name, [direct reports' names]) in Replicon's format.
 
     Reads Active Directory through .NET System.DirectoryServices (pythonnet,
     already loaded by pywebview), signed in as the current Windows user:
-    no password and no extra package. One search finds your account and its
-    directReports; each report is then read for its name. Disabled accounts
-    (people who left) are skipped. Needs the company network or VPN.
-    Searches the domain the PC belongs to, unless site.json gives
-    directory_server and directory_base_dn.
+    no password and no extra package. One search finds your account (by
+    Windows account name, or by sign-in address) and its directReports; each
+    report is then read for its name. Disabled accounts (people who left) are
+    skipped. Needs the company network or VPN. The server comes from
+    site.json (directory_server) or is detected, see directory_servers().
     """
     import clr
     clr.AddReference("System.DirectoryServices")
     from System.DirectoryServices import DirectoryEntry, DirectorySearcher
 
     account = _ldap_escape(account or os.environ.get("USERNAME", ""))
-    if not account:
+    upn = _ldap_escape(replicon_site._windows_upn())
+    if not account and not upn:
         raise RuntimeError("compte Windows inconnu")
+    names = [f"(sAMAccountName={account})", f"(cn={account})"] if account else []
+    if "@" in upn:
+        names += [f"(userPrincipalName={upn})", f"(mail={upn})"]
 
-    prefix = f"LDAP://{AD_SERVER}/" if AD_SERVER else "LDAP://"
-    if AD_SERVER and AD_BASE_DN:
-        root = DirectoryEntry(prefix + AD_BASE_DN)
-        searcher = DirectorySearcher(root)
+    errors = []
+    for server in (_directory_server_found or directory_servers()):
+        prefix = f"LDAP://{server}/" if server else "LDAP://"
+        if server:
+            # Without a base DN, the server's own domain is searched
+            root = DirectoryEntry(prefix + AD_BASE_DN if AD_BASE_DN else f"LDAP://{server}")
+            searcher = DirectorySearcher(root)
+        else:
+            root = None
+            searcher = DirectorySearcher()   # the domain Windows reports
+        searcher.Filter = f"(&(objectCategory=person)(objectClass=user)(|{''.join(names)}))"
+        for prop in ("sn", "givenName", "directReports"):
+            searcher.PropertiesToLoad.Add(prop)
+        try:
+            me = searcher.FindOne()
+        except Exception as exc:              # server unknown or unreachable: next one
+            errors.append(f"{server or 'domaine du PC'} : {str(exc).splitlines()[0].strip()}")
+            searcher.Dispose()
+            if root is not None:
+                root.Dispose()
+            continue
+        if me is None:
+            errors.append(f"{server or 'domaine du PC'} : compte introuvable")
+            searcher.Dispose()
+            continue
+        if not _directory_server_found:
+            _directory_server_found.append(server)
+        break
     else:
-        root = None
-        searcher = DirectorySearcher()   # the current user's domain
-    searcher.Filter = (f"(&(objectCategory=person)(objectClass=user)"
-                       f"(|(sAMAccountName={account})(cn={account})))")
-    for prop in ("sn", "givenName", "directReports"):
-        searcher.PropertiesToLoad.Add(prop)
-    me = searcher.FindOne()
-    if me is None:
-        raise RuntimeError(f"compte {account} introuvable dans l'annuaire")
+        raise RuntimeError("aucun annuaire joignable (réseau de l'entreprise ou VPN ?) — "
+                           + " ; ".join(errors))
 
     def first(properties, name):
         values = properties[name]
@@ -1442,7 +1494,9 @@ class NativeUi:
             try:
                 me, reports = fetch_team_from_directory()
                 names = [me] + reports
-                self.log(f"Équipe : {me} et {len(reports)} collaborateur(s) direct(s)")
+                server = _directory_server_found[0] if _directory_server_found else None
+                self.log(f"Équipe : {me} et {len(reports)} collaborateur(s) direct(s) "
+                         f"(annuaire : {server or 'domaine du PC'})")
 
                 def done():
                     self._set_team(names)
@@ -1670,6 +1724,7 @@ class NativeUi:
             self._show_result(f"Configuration refusée : {exc}", ok=False)
             return
         apply_site(reload=True)
+        _directory_server_found.clear()
         if SITE_ERROR:
             self._show_result(f"Configuration incomplète : {SITE_ERROR}", ok=False)
             return
@@ -1761,6 +1816,13 @@ class NativeUi:
         add(text("Tenant de l'étiquette (facultatif)", bold=True), top=8)
         tenant = add(box(current.get("sensitivity_tenant_id", "")))
         add(text(f"Vide : détecté sur ce PC ({detected_tenant or 'non trouvé'}).", gray=True))
+        add(text("Serveur d'annuaire (facultatif)", bold=True), top=8)
+        directory = add(box(current.get("directory_server", "")))
+        tried = [server for server in directory_servers() if server] if not AD_SERVER else []
+        add(text("Pour la liste d'équipe. Vide : détecté"
+                 + (f" ({', '.join(tried)}, puis domaine du PC)." if tried else
+                    " (domaine du PC).")
+                 + " Exemple : corp.exemple.com", gray=True))
         preview = add(text("", gray=False), top=10)
         error = add(text(""))
         error.ForeColor = Color.FromArgb(192, 57, 43)
@@ -1772,6 +1834,7 @@ class NativeUi:
                 "report_url": re.sub(r"\s+", "", report.Text),
                 "sensitivity_label_id": label_id.Text.strip(),
                 "sensitivity_tenant_id": tenant.Text.strip(),
+                "directory_server": directory.Text.strip(),
             })
             return data
 

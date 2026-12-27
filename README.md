@@ -66,6 +66,7 @@ never used without that check. You can also write `site.json` by hand from
 | `report_url` | yes | Address of the report page (`https://<region>-reports.replicon.com/r/reports/RunReport.aspx?ReportUri=...`), copied from the browser |
 | `sensitivity_label_id` | no | Microsoft Purview label added to the Excel file (see [Excel workbook](#excel-workbook)) |
 | `sensitivity_tenant_id` | no | Tenant of that label; detected from the PC's Microsoft Entra registration when empty |
+| `directory_server` | no | Active Directory server for the team list, e.g. `corp.example.com`; detected when empty (see below) |
 
 Everything else is derived or detected:
 
@@ -73,12 +74,16 @@ Everything else is derived or detected:
   `na2`...) in `report_url`;
 - the signed-in user, when no user is ticked: read in Replicon's footer
   ("Session ouverte en tant que : ...");
-- the team list: Active Directory of the domain the PC belongs to;
+- the team list: Active Directory. The app tries the Windows domain if the
+  PC has one, then `corp.<domain>` and `<domain>` from the Windows sign-in
+  address (`jane.doe@example.com`: `corp.example.com`, `example.com`). PCs
+  joined to Microsoft Entra rather than to the Windows domain need this; if
+  none answers, set `directory_server`;
 - the client certificate: picked automatically when only one fits.
 
 Older keys still work and win over what is derived: `sso_url`,
 `home_url_pattern`, `default_user`, `certificate_hosts`,
-`certificate_issuer_hint`, `directory_server`, `directory_base_dn`.
+`certificate_issuer_hint`, `directory_base_dn`.
 `site.json` is in `.gitignore`: it is never committed. The configuration
 code holds only the shared keys (nothing personal) and is just a compressed
 copy of them, not encrypted: share it inside the company only.

@@ -7,14 +7,16 @@ site.json holds only what is the same for everyone in a company:
       "company": "YourCompany",                  required
       "report_url": "https://eu3-reports...",     required
       "sensitivity_label_id": "",                 optional
-      "sensitivity_tenant_id": ""                 optional (detected when empty)
+      "sensitivity_tenant_id": "",                optional (detected when empty)
+      "directory_server": ""                      optional (detected when empty)
     }
 
 Everything else is derived or detected:
   * sign-in address and home page: from the company name, and the region
     (eu3, na2...) taken from the report address;
   * the signed-in user: read in Replicon's footer during the export;
-  * the team list: the Windows domain the PC belongs to (Active Directory);
+  * the team list: Active Directory, found from the Windows domain or the
+    sign-in address (corp.<domain>, <domain>) when directory_server is empty;
   * the client certificate: picked automatically when only one fits;
   * the label's tenant: the PC's Microsoft Entra registration.
 Older keys (sso_url, home_url_pattern, default_user, certificate_hosts,
@@ -42,7 +44,8 @@ CODE_PREFIX = "RX1-"     # configuration code format, version 1
 
 # Keys kept in site.json (what is shared) and every key the app uses
 SHARED_KEYS = ("company", "report_url", "sensitivity_label_id",
-               "sensitivity_tenant_id")   # tenant: detected when absent, kept when given
+               "sensitivity_tenant_id",   # tenant: detected when absent, kept when given
+               "directory_server")        # detected when absent, kept when given
 DEFAULTS = {
     "company": "",
     "report_url": "",
@@ -237,8 +240,8 @@ def shared_part(data):
     """What goes in site.json and in the configuration code: the shared keys,
     plus sso_url / home_url_pattern only when they differ from what the
     company and region give. Values the app detects by itself (user,
-    certificate, directory) are left out: they would only lengthen the code,
-    and default_user is personal."""
+    certificate) are left out: they would only lengthen the code, and
+    default_user is personal."""
     shared = {key: data[key] for key in SHARED_KEYS if data.get(key)}
     if not shared.get("company") and data.get("sso_url"):
         shared["company"] = company_of(data["sso_url"])
