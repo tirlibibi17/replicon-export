@@ -211,17 +211,18 @@ with its tag.
 ### Publish a release from a PC
 
 ```
-tools\release.bat            # next patch version: v1.0.3 -> v1.0.4
-tools\release.bat -Minor     # v1.0.3 -> v1.1.0
-tools\release.bat 2.0.0      # chosen version
+python tools\new_release.py                             # this repository
+python tools\new_release.py -R tirlibibi17/desk-clock   # any other one
 ```
 
-The script checks that you are on `main` with everything committed and in
-sync with GitHub, runs the self-test, shows the changes since the last
-version and asks for confirmation. It then pushes the tag; GitHub Actions
-builds and publishes the release. With [GitHub CLI](https://cli.github.com)
-(`gh`) installed and signed in, it follows the build and prints the release
-address. Options: `-SkipSelfTest`, `-NoWait`, `-Yes` (no confirmation).
+The script shows the latest release and the changes since, asks which number
+to increase (patch, minor or major) and asks for confirmation. It then
+publishes the release with the title *Project name x.y.z*, and GitHub Actions
+builds and attaches the files. Add `--dry-run` to publish nothing.
+
+It needs [GitHub CLI](https://cli.github.com) (`gh`), signed in with
+`gh auth login`. The release contains what is on GitHub: push your changes
+first.
 
 To build it yourself:
 
