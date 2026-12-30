@@ -2,7 +2,7 @@ name: Build exe and installer
 
 # Builds the portable version (RepliconExport-portable-<version>.zip) and the
 # installer (RepliconExport-Setup-<version>.exe), and attaches both to the
-# release, when a tag like v1.0.0 is pushed (tools\release.bat does it) or a
+# release, when a tag like v1.0.0 is pushed or a
 # release is published on GitHub's website. Pushes to main build too, as a
 # check (files kept as a run artifact for 7 days).
 on:
